@@ -32,6 +32,7 @@ export function SelectPhotosPage({
 }: SelectPhotosPageProps) {
   const layout = getLayoutById(layoutId);
   const isComplete = selectedIndices.length === layout.photoCount;
+  const isPortrait4x5 = layoutId === 'grid-4' || layoutId === 'grid-6';
   const previewImages = selectedIndices.map(
     (shotIdx) => shots.find((s) => s.index === shotIdx)?.photoUrl
   );
@@ -91,35 +92,45 @@ export function SelectPhotosPage({
               const isFull = selectedIndices.length >= layout.photoCount && !isSelected;
 
               return (
-                <button
+                <div
                   key={shot.index}
-                  type="button"
-                  onClick={() => onToggleShot(shot.index)}
-                  aria-pressed={isSelected}
-                  className={`group relative min-h-[96px] w-full overflow-hidden rounded-lg bg-[#1C1B19] text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] md:min-h-0 ${
-                    isSelected
-                      ? 'ring-3 ring-[var(--theme-accent)]'
-                      : isFull
-                        ? 'opacity-55 hover:opacity-85'
-                        : 'border border-[var(--theme-hairline)] hover:border-[var(--theme-ink)]'
+                  className={`flex min-h-[96px] items-center justify-center md:min-h-0 ${
+                    isPortrait4x5 ? 'h-full w-full' : ''
                   }`}
                 >
-                  <img
-                    src={shot.photoUrl}
-                    alt={`Captured shot ${shot.index + 1}`}
-                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                  />
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-4">
-                    <span className="font-mono text-xs font-medium text-white tabular-nums">
-                      #{shot.index + 1}
-                    </span>
-                  </div>
-                  {isSelected && (
-                    <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--theme-accent)] font-mono text-xs font-bold text-[var(--theme-accent-text)] shadow">
-                      {orderIdx + 1}
-                    </span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleShot(shot.index)}
+                    aria-pressed={isSelected}
+                    className={`group relative overflow-hidden rounded-lg bg-[#1C1B19] text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] ${
+                      isPortrait4x5
+                        ? 'aspect-[4/5] w-full md:h-full md:w-auto md:max-h-full md:max-w-full'
+                        : 'h-full min-h-[96px] w-full md:min-h-0'
+                    } ${
+                      isSelected
+                        ? 'ring-3 ring-[var(--theme-accent)]'
+                        : isFull
+                          ? 'opacity-55 hover:opacity-85'
+                          : 'border border-[var(--theme-hairline)] hover:border-[var(--theme-ink)]'
+                    }`}
+                  >
+                    <img
+                      src={shot.photoUrl}
+                      alt={`Captured shot ${shot.index + 1}`}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-4">
+                      <span className="font-mono text-xs font-medium text-white tabular-nums">
+                        #{shot.index + 1}
+                      </span>
+                    </div>
+                    {isSelected && (
+                      <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--theme-accent)] font-mono text-xs font-bold text-[var(--theme-accent-text)] shadow">
+                        {orderIdx + 1}
+                      </span>
+                    )}
+                  </button>
+                </div>
               );
             })}
           </section>

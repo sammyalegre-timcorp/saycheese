@@ -82,32 +82,36 @@ export function MovingStripPreview({
   }, [slots]);
 
   const isVertical = layout.cols === 1;
-  const padXPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
-  const padTopPct = `${(metrics.padTop / layout.canvasWidth) * 100}%`;
-  const gridHeightPct = `${
-    ((layout.canvasHeight - metrics.padTop - metrics.footerHeight) / layout.canvasHeight) * 100
-  }%`;
+  const gridWidth = layout.canvasWidth - metrics.padX * 2;
+  const gridHeight = layout.canvasHeight - metrics.padTop - metrics.footerHeight;
+
+  const gridLeftPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
+  const gridTopPct = `${(metrics.padTop / layout.canvasHeight) * 100}%`;
+  const gridWidthPct = `${(gridWidth / layout.canvasWidth) * 100}%`;
+  const gridHeightPct = `${(gridHeight / layout.canvasHeight) * 100}%`;
+  const footerTopPct = `${((metrics.padTop + gridHeight) / layout.canvasHeight) * 100}%`;
   const footerHeightPct = `${(metrics.footerHeight / layout.canvasHeight) * 100}%`;
-  const colGapPct = `${(metrics.gap / (layout.canvasWidth - metrics.padX * 2)) * 100}%`;
-  const rowGapPct = `${
-    (metrics.gap / (layout.canvasHeight - metrics.padTop - metrics.footerHeight)) * 100
-  }%`;
+  const colGapPct = `${(metrics.gap / gridWidth) * 100}%`;
+  const rowGapPct = `${(metrics.gap / gridHeight) * 100}%`;
+
+  const outlineShadow =
+    border.id === 'white' ? '0 0 0 1px #E2DFD7, ' : '';
 
   return (
     <div
-      className={`relative flex h-full max-h-full max-w-full flex-col overflow-hidden rounded-[4px] shadow-[0_14px_38px_-14px_rgba(0,0,0,0.34)] ${className}`}
+      className={`relative h-full max-h-full max-w-full overflow-hidden rounded-[4px] ${className}`}
       style={{
         aspectRatio: `${layout.canvasWidth} / ${layout.canvasHeight}`,
         backgroundColor: border.hex,
-        border: border.id === 'white' ? '1px solid #E2DFD7' : 'none',
-        paddingLeft: padXPct,
-        paddingRight: padXPct,
-        paddingTop: padTopPct,
+        boxShadow: `${outlineShadow}0 14px 38px -14px rgba(0,0,0,0.34)`,
       }}
     >
       <div
-        className="grid min-h-0 w-full shrink-0"
+        className="absolute grid"
         style={{
+          left: gridLeftPct,
+          top: gridTopPct,
+          width: gridWidthPct,
           height: gridHeightPct,
           gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
@@ -160,11 +164,12 @@ export function MovingStripPreview({
       </div>
 
       <div
-        className="flex min-h-0 flex-1 flex-col items-center justify-center text-center"
+        className="absolute flex flex-col items-center justify-center text-center"
         style={{
-          minHeight: footerHeightPct,
-          paddingTop: '4%',
-          paddingBottom: '5%',
+          left: gridLeftPct,
+          width: gridWidthPct,
+          top: footerTopPct,
+          height: footerHeightPct,
         }}
       >
         <div

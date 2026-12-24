@@ -42,38 +42,39 @@ export function PhotoStripPreview({
   const footerLines = splitFooterLines(footerText);
 
   const aspectRatio = `${layout.canvasWidth} / ${layout.canvasHeight}`;
-  const padXPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
-  const padTopPct = `${(metrics.padTop / layout.canvasWidth) * 100}%`;
-  const gridHeightPct = `${
-    ((layout.canvasHeight - metrics.padTop - metrics.footerHeight) / layout.canvasHeight) * 100
-  }%`;
+  const gridWidth = layout.canvasWidth - metrics.padX * 2;
+  const gridHeight = layout.canvasHeight - metrics.padTop - metrics.footerHeight;
+
+  const gridLeftPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
+  const gridTopPct = `${(metrics.padTop / layout.canvasHeight) * 100}%`;
+  const gridWidthPct = `${(gridWidth / layout.canvasWidth) * 100}%`;
+  const gridHeightPct = `${(gridHeight / layout.canvasHeight) * 100}%`;
+  const footerTopPct = `${((metrics.padTop + gridHeight) / layout.canvasHeight) * 100}%`;
   const footerHeightPct = `${(metrics.footerHeight / layout.canvasHeight) * 100}%`;
-  const colGapPct = `${(metrics.gap / (layout.canvasWidth - metrics.padX * 2)) * 100}%`;
-  const rowGapPct = `${
-    (metrics.gap / (layout.canvasHeight - metrics.padTop - metrics.footerHeight)) * 100
-  }%`;
+  const colGapPct = `${(metrics.gap / gridWidth) * 100}%`;
+  const rowGapPct = `${(metrics.gap / gridHeight) * 100}%`;
+
+  const outlineColor =
+    border.id === 'white' ? 'var(--theme-hairline)' : border.swatchBorder;
 
   return (
     <div
-      className="mx-auto flex h-full max-h-full max-w-full flex-col overflow-hidden transition-colors duration-200 shadow-[0_12px_30px_-14px_rgba(0,0,0,0.28)]"
+      className="relative mx-auto h-full max-h-full max-w-full overflow-hidden transition-colors duration-200"
       style={{
         aspectRatio,
         width: 'auto',
         backgroundColor: border.hex,
-        paddingLeft: padXPct,
-        paddingRight: padXPct,
-        paddingTop: padTopPct,
-        border:
-          border.id === 'white'
-            ? '1px solid var(--theme-hairline)'
-            : `1px solid ${border.swatchBorder}`,
+        boxShadow: `0 0 0 1px ${outlineColor}, 0 12px 30px -14px rgba(0, 0, 0, 0.28)`,
         borderRadius: compact ? '4px' : '6px',
       }}
     >
-      {/* Photo cell grid fills exact proportional height (4:5 on 2x2 & 2x3) */}
+      {/* Photo cell grid placed at exact canvas coordinates (true 4:5 on 2x2 & 2x3) */}
       <div
-        className="grid min-h-0 w-full shrink-0"
+        className="absolute grid"
         style={{
+          left: gridLeftPct,
+          top: gridTopPct,
+          width: gridWidthPct,
           height: gridHeightPct,
           gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
@@ -134,11 +135,12 @@ export function PhotoStripPreview({
 
       {/* Generous bottom mat caption matching rendered PNG & video */}
       <div
-        className="flex min-h-0 flex-1 flex-col items-center justify-center text-center"
+        className="absolute flex flex-col items-center justify-center text-center"
         style={{
-          minHeight: footerHeightPct,
-          paddingTop: compact ? '2%' : '4%',
-          paddingBottom: compact ? '2%' : '5%',
+          left: gridLeftPct,
+          width: gridWidthPct,
+          top: footerTopPct,
+          height: footerHeightPct,
         }}
       >
         <div

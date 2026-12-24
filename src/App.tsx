@@ -824,6 +824,7 @@ export default function App() {
     return (
       <CapturePage
         settings={settings}
+        layoutId={activeLayout}
         onComplete={handleCaptureComplete}
         onCancel={() => setStep('layout')}
       />

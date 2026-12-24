@@ -3,6 +3,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   TOTAL_CAPTURE_SHOTS,
   type BoothSettings,
+  type LayoutId,
 } from '../shared/types.ts';
 
 export interface CapturedShot {
@@ -16,6 +17,7 @@ export interface CapturedShot {
 
 interface CapturePageProps {
   settings: BoothSettings;
+  layoutId: LayoutId;
   onComplete: (shots: CapturedShot[]) => void;
   onCancel: () => void;
 }
@@ -45,7 +47,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) {
+export function CapturePage({settings, layoutId, onComplete, onCancel}: CapturePageProps) {
+  const isPortrait4x5 = layoutId === 'grid-4' || layoutId === 'grid-6';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cancelledRef = useRef(false);
@@ -148,9 +151,29 @@ export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) 
         return;
       }
 
+      const srcW = video.videoWidth;
+      const srcH = video.videoHeight;
+      let sx = 0;
+      let sy = 0;
+      let sw = srcW;
+      let sh = srcH;
+
+      // For 2x2 and 2x3 layouts, save the actual captured JPEG at exact 4:5 portrait ratio
+      if (isPortrait4x5) {
+        const targetRatio = 4 / 5;
+        const srcRatio = srcW / srcH;
+        if (srcRatio > targetRatio) {
+          sw = Math.round(srcH * targetRatio);
+          sx = Math.round((srcW - sw) / 2);
+        } else {
+          sh = Math.round(srcW / targetRatio);
+          sy = Math.round((srcH - sh) / 2);
+        }
+      }
+
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+      canvas.width = sw;
+      canvas.height = sh;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         reject(new Error('Canvas context unavailable.'));
@@ -159,7 +182,7 @@ export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) 
 
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
 
       canvas.toBlob(
         (blob) => {
@@ -173,7 +196,7 @@ export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) 
         0.92
       );
     });
-  }, []);
+  }, [isPortrait4x5]);
 
   const recordClipDuringCountdown = useCallback(
     async (
@@ -364,16 +387,24 @@ export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) 
 
       {/* Main viewfinder stage constrained neatly so filmstrip always shows */}
       <main className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 px-5 py-4 md:px-8">
-        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-[#161618] shadow-2xl">
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
-              cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
+        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-[#0E0E10] shadow-2xl">
+          <div
+            className={`relative flex items-center justify-center overflow-hidden ${
+              isPortrait4x5
+                ? 'aspect-[4/5] h-full max-h-full max-w-full rounded-md ring-1 ring-white/25'
+                : 'h-full w-full'
             }`}
-          />
+          >
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
+                cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </div>
 
           {cameraState === 'requesting' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
@@ -452,7 +483,7 @@ export function CapturePage({settings, onComplete, onCancel}: CapturePageProps) 
               <div className="flex items-center gap-2 text-xs font-medium text-white/85">
                 <Video className="h-4 w-4" />
                 <span>
-                  {TOTAL_CAPTURE_SHOTS} photos · {settings.countdownSeconds}s countdown · video-only clip (no mic)
+                  {TOTAL_CAPTURE_SHOTS} photos{isPortrait4x5 ? ' · 4:5 portrait' : ''} · {settings.countdownSeconds}s countdown · video-only clip (no mic)
                 </span>
               </div>
               <button
