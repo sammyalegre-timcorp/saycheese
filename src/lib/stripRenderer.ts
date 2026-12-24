@@ -3,6 +3,7 @@ import {
   getFilterById,
   getLayoutById,
   getStripMetrics,
+  splitFooterLines,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -142,18 +143,23 @@ export async function renderFinalStrip(
     ctx.restore();
   }
 
-  // Event title & footer text centered comfortably inside the generous lower mat
+  // Event title & multi-line footer text centered comfortably inside the generous lower mat
   const centerX = canvas.width / 2;
   const footerTopY = canvas.height - footerHeight;
-  const titleY = footerTopY + metrics.titleOffsetY;
+  const footerLines = splitFooterLines(options.footerText);
+  const extraLines = Math.max(0, footerLines.length - 1);
+  const lineStepY = Math.round(metrics.subtitleFontSize * 1.48);
+  const blockLiftY = Math.min(48, Math.round(extraLines * lineStepY * 0.48));
+  const titleY = footerTopY + metrics.titleOffsetY - blockLiftY;
+  const dividerY = Math.max(footerTopY + 34, footerTopY + metrics.dividerOffsetY - blockLiftY);
 
   // Subtle divider line above title
   ctx.strokeStyle = border.subTextColor;
   ctx.globalAlpha = 0.35;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(centerX - 72, footerTopY + metrics.dividerOffsetY);
-  ctx.lineTo(centerX + 72, footerTopY + metrics.dividerOffsetY);
+  ctx.moveTo(centerX - 72, dividerY);
+  ctx.lineTo(centerX + 72, dividerY);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
@@ -167,12 +173,18 @@ export async function renderFinalStrip(
   const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
   ctx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
 
-  // Footer caption
-  const trimmedFooter = options.footerText.trim();
-  if (trimmedFooter) {
+  // Footer lines
+  if (footerLines.length > 0) {
     ctx.fillStyle = border.subTextColor;
     ctx.font = `500 ${metrics.subtitleFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-    ctx.fillText(trimmedFooter, centerX, titleY + metrics.subtitleGapY, maxTextWidth);
+    footerLines.forEach((line, idx) => {
+      ctx.fillText(
+        line,
+        centerX,
+        titleY + metrics.subtitleGapY + idx * lineStepY,
+        maxTextWidth
+      );
+    });
   }
 
   const dataUrl = canvas.toDataURL('image/png');

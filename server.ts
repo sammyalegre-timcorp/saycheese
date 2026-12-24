@@ -164,7 +164,7 @@ function sanitizeSettings(input: unknown, fallback: BoothSettings): BoothSetting
       : fallback.welcomeMessage;
   const layoutFooterText =
     typeof obj.layoutFooterText === 'string'
-      ? obj.layoutFooterText.trim().slice(0, 120)
+      ? obj.layoutFooterText.trim().slice(0, 240)
       : fallback.layoutFooterText;
   const rawCountdown = Number(obj.countdownSeconds);
   const countdownSeconds =

@@ -3,6 +3,7 @@ import {
   getFilterById,
   getLayoutById,
   getStripMetrics,
+  splitFooterLines,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -38,6 +39,7 @@ export function PhotoStripPreview({
   const filter = getFilterById(filterId);
   const border = getBorderColorById(borderColorId);
   const metrics = getStripMetrics(layout.id);
+  const footerLines = splitFooterLines(footerText);
 
   const aspectRatio = `${layout.canvasWidth} / ${layout.canvasHeight}`;
   const padXPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
@@ -151,13 +153,18 @@ export function PhotoStripPreview({
         >
           {eventTitle || 'Event Photo Booth'}
         </p>
-        {!compact && footerText && (
-          <p
-            className="mt-1 w-full truncate text-[9px] font-medium tracking-wide"
-            style={{color: border.subTextColor}}
-          >
-            {footerText}
-          </p>
+        {!compact && footerLines.length > 0 && (
+          <div className="mt-1 flex w-full flex-col items-center gap-0.5">
+            {footerLines.map((line, idx) => (
+              <p
+                key={idx}
+                className="w-full truncate text-[9px] font-medium leading-tight tracking-wide"
+                style={{color: border.subTextColor}}
+              >
+                {line}
+              </p>
+            ))}
+          </div>
         )}
       </div>
     </div>

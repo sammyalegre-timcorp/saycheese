@@ -3,6 +3,7 @@ import {
   getFilterById,
   getLayoutById,
   getStripMetrics,
+  splitFooterLines,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -442,15 +443,23 @@ export async function renderVideoStrip(
 
     const centerX = width / 2;
     const footerTopY = height - footerHeight;
-    const titleY = footerTopY + metrics.titleOffsetY * scale;
+    const footerLines = splitFooterLines(options.footerText);
+    const extraLines = Math.max(0, footerLines.length - 1);
+    const lineStepY = metrics.subtitleFontSize * 1.48 * scale;
+    const blockLiftY = Math.min(48 * scale, extraLines * lineStepY * 0.48);
+    const titleY = footerTopY + metrics.titleOffsetY * scale - blockLiftY;
+    const dividerY = Math.max(
+      footerTopY + 34 * scale,
+      footerTopY + metrics.dividerOffsetY * scale - blockLiftY
+    );
     const maxTextWidth = width - padX * 2;
 
     bgCtx.strokeStyle = border.subTextColor;
     bgCtx.globalAlpha = 0.35;
     bgCtx.lineWidth = Math.max(1, 2 * scale);
     bgCtx.beginPath();
-    bgCtx.moveTo(centerX - 72 * scale, footerTopY + metrics.dividerOffsetY * scale);
-    bgCtx.lineTo(centerX + 72 * scale, footerTopY + metrics.dividerOffsetY * scale);
+    bgCtx.moveTo(centerX - 72 * scale, dividerY);
+    bgCtx.lineTo(centerX + 72 * scale, dividerY);
     bgCtx.stroke();
     bgCtx.globalAlpha = 1;
 
@@ -463,12 +472,18 @@ export async function renderVideoStrip(
     const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
     bgCtx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
 
-    const trimmedFooter = options.footerText.trim();
-    if (trimmedFooter) {
+    if (footerLines.length > 0) {
       const subFontSize = Math.round(metrics.subtitleFontSize * scale);
       bgCtx.fillStyle = border.subTextColor;
       bgCtx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-      bgCtx.fillText(trimmedFooter, centerX, titleY + metrics.subtitleGapY * scale, maxTextWidth);
+      footerLines.forEach((line, idx) => {
+        bgCtx.fillText(
+          line,
+          centerX,
+          titleY + metrics.subtitleGapY * scale + idx * lineStepY,
+          maxTextWidth
+        );
+      });
     }
   }
 

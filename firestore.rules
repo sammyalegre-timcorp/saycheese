@@ -65,7 +65,7 @@ service cloud.firestore {
         && data.eventTitle.size() >= 1
         && data.eventTitle.size() <= 80
         && data.layoutFooterText is string
-        && data.layoutFooterText.size() <= 120
+        && data.layoutFooterText.size() <= 240
         && data.layoutId in ['strip-3', 'strip-4', 'grid-4', 'grid-6']
         && data.filterId in ['original', 'bw', 'vibrant', 'sepia', 'vintage', 'warm', 'cool']
         && data.borderColorId in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
@@ -177,7 +177,7 @@ service cloud.firestore {
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 48
         && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 80
         && data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 400
-        && data.layoutFooterText is string && data.layoutFooterText.size() <= 120
+        && data.layoutFooterText is string && data.layoutFooterText.size() <= 240
         && data.countdownSeconds is int && data.countdownSeconds >= 2 && data.countdownSeconds <= 15
         && data.enabledLayouts is list && data.enabledLayouts.size() >= 1 && data.enabledLayouts.size() <= 4
         && data.instructions is list && data.instructions.size() == 5

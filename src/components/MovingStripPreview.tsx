@@ -4,6 +4,7 @@ import {
   getFilterById,
   getLayoutById,
   getStripMetrics,
+  splitFooterLines,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -40,6 +41,7 @@ export function MovingStripPreview({
   const filter = getFilterById(filterId);
   const border = getBorderColorById(borderColorId);
   const metrics = getStripMetrics(layout.id);
+  const footerLines = splitFooterLines(footerText);
 
   const [showShotFreeze, setShowShotFreeze] = useState(false);
   const [flashTick, setFlashTick] = useState(0);
@@ -178,16 +180,23 @@ export function MovingStripPreview({
         >
           {eventTitle.trim() || 'Event Photo Booth'}
         </p>
-        {footerText.trim() && (
-          <p
-            className="mt-1 w-full truncate font-sans font-medium"
-            style={{
-              color: border.subTextColor,
-              fontSize: isVertical ? 'clamp(0.38rem, 0.55vw, 0.52rem)' : 'clamp(0.5rem, 0.72vw, 0.65rem)',
-            }}
-          >
-            {footerText}
-          </p>
+        {footerLines.length > 0 && (
+          <div className="mt-1 flex w-full flex-col items-center gap-0.5">
+            {footerLines.map((line, idx) => (
+              <p
+                key={idx}
+                className="w-full truncate font-sans font-medium leading-tight"
+                style={{
+                  color: border.subTextColor,
+                  fontSize: isVertical
+                    ? 'clamp(0.38rem, 0.55vw, 0.52rem)'
+                    : 'clamp(0.5rem, 0.72vw, 0.65rem)',
+                }}
+              >
+                {line}
+              </p>
+            ))}
+          </div>
         )}
       </div>
     </div>

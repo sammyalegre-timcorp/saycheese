@@ -341,6 +341,15 @@ export function getStripMetrics(layoutId: LayoutId): StripMetrics {
   }
 }
 
+export function splitFooterLines(footerText: string): string[] {
+  if (!footerText) return [];
+  return footerText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(0, 4);
+}
+
 export const FILTERS: FilterDefinition[] = [
   {
     id: 'original',

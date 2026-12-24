@@ -949,18 +949,19 @@ export function AdminPage({
                     htmlFor="footer-text-input"
                     className="block text-sm font-medium text-[var(--theme-ink)]"
                   >
-                    Subtitle below event title on finished layout
+                    Footer lines below event title (press Enter for another line)
                   </label>
-                  <input
+                  <textarea
                     id="footer-text-input"
-                    type="text"
-                    maxLength={120}
+                    rows={3}
+                    maxLength={240}
                     value={draft.layoutFooterText}
                     onChange={(e) => {
                       setDraft({...draft, layoutFooterText: e.target.value});
                       setSaveMessage('');
                     }}
-                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                    placeholder={'December 24, 2026\nMemories Made Together'}
+                    className="mt-1 w-full resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm leading-snug text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
                   />
                 </div>
                 <div>

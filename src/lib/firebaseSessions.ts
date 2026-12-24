@@ -317,7 +317,7 @@ export async function saveSessionToFirestore(
   const basePayload = {
     id: session.id.slice(0, 48),
     eventTitle: clampString(session.eventTitle, 80, 'Event Photo Booth') || 'Event Photo Booth',
-    layoutFooterText: clampString(session.layoutFooterText, 120, ''),
+    layoutFooterText: clampString(session.layoutFooterText, 240, ''),
     layoutId: session.layoutId,
     filterId: session.filterId,
     borderColorId: session.borderColorId,
@@ -542,7 +542,7 @@ export async function saveSettingsToFirestore(settings: BoothSettings): Promise<
       brandName: clampString(settings.brandName, 48, "Sammy's") || "Sammy's",
       eventTitle: clampString(settings.eventTitle, 80, 'The Winter Gala 2026') || 'The Winter Gala 2026',
       welcomeMessage: clampString(settings.welcomeMessage, 400, 'Step into the frame!'),
-      layoutFooterText: clampString(settings.layoutFooterText, 120, ''),
+      layoutFooterText: clampString(settings.layoutFooterText, 240, ''),
       countdownSeconds: Math.min(15, Math.max(2, Math.round(Number(settings.countdownSeconds) || 5))),
       enabledLayouts: settings.enabledLayouts.slice(0, 4),
       instructions: settings.instructions.slice(0, 5),
