@@ -149,7 +149,7 @@ export async function createBoothSession(layoutId: LayoutId): Promise<BoothSessi
 
 export async function uploadSessionMedia(params: {
   sessionId: string;
-  kind: 'photo' | 'video' | 'final';
+  kind: 'photo' | 'video' | 'final' | 'final-video';
   blob: Blob;
   filename: string;
   index?: number;
@@ -329,16 +329,25 @@ export async function resetAdminSettings(): Promise<BoothSettings> {
 }
 
 export async function generateAdminTheme(prompt: string): Promise<BoothTheme> {
-  const res = await tryServerFetch('/api/admin/generate-theme', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({prompt}),
-  });
-  if (!res) {
+  let res: Response;
+  try {
+    res = await fetch('/api/admin/generate-theme', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt}),
+    });
+  } catch {
     throw new Error(
-      'AI Theme Maker requires the live server backend with GEMINI_API_KEY configured.'
+      'Could not reach the theme generator right now. Please try again or pick a ready-made theme below.'
     );
   }
+
+  if (!isJsonResponse(res)) {
+    throw new Error(
+      'AI theme endpoint is not active on this host yet. Redeploy to Vercel with GEMINI_API_KEY set, or pick a ready-made theme below.'
+    );
+  }
+
   const data = await parseJson<{theme: BoothTheme}>(res);
   return data.theme;
 }

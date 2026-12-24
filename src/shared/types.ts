@@ -145,6 +145,14 @@ export interface BoothSession {
     url?: string;
     downloadUrl?: string;
   } | null;
+  finalVideo?: {
+    filename: string;
+    mimeType: string;
+    size: number;
+    durationMs?: number;
+    url?: string;
+    downloadUrl?: string;
+  } | null;
   photos: SessionMediaFile[];
   videos: SessionMediaFile[];
   shareUrl?: string;

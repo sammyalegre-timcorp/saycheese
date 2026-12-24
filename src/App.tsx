@@ -26,6 +26,7 @@ import {
   saveSessionToFirestore,
 } from './lib/firebaseSessions.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
+import {renderVideoStrip} from './lib/videoStripRenderer.ts';
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
@@ -105,12 +106,17 @@ export default function App() {
 
   const [session, setSession] = useState<BoothSession | null>(null);
   const [finalImageDataUrl, setFinalImageDataUrl] = useState<string>('');
+  const [finalVideoUrl, setFinalVideoUrl] = useState<string>('');
+  const [finalVideoFilename, setFinalVideoFilename] = useState<string>('moving-strip.webm');
+  const [isEncodingVideo, setIsEncodingVideo] = useState<boolean>(false);
+  const [videoEncodeError, setVideoEncodeError] = useState<string>('');
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string>('');
   const [uploadingCount, setUploadingCount] = useState<number>(0);
 
   const sessionPromiseRef = useRef<Promise<BoothSession> | null>(null);
   const activeShotsRef = useRef<CapturedShot[]>([]);
+  const finalVideoUrlRef = useRef<string>('');
 
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
@@ -156,6 +162,10 @@ export default function App() {
 
   const resetToWelcome = useCallback(() => {
     cleanupShots();
+    if (finalVideoUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(finalVideoUrlRef.current);
+    }
+    finalVideoUrlRef.current = '';
     setShots([]);
     setSelectedIndices([]);
     setSelectedLayout(null);
@@ -164,13 +174,17 @@ export default function App() {
     setSession(null);
     sessionPromiseRef.current = null;
     setFinalImageDataUrl('');
+    setFinalVideoUrl('');
+    setFinalVideoFilename('moving-strip.webm');
+    setIsEncodingVideo(false);
+    setVideoEncodeError('');
     setExportError('');
     setUploadingCount(0);
     setStep('welcome');
     void refreshSettings();
   }, [cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
 
-  // Upload all 9 photos & 9 video clips for a given session (server API + Firestore assets for Vercel)
+  // Upload captured shots to local server / IndexedDB for backup (only chosen strips are shared for download)
   const uploadShotAssets = useCallback(
     async (sessionId: string, captured: CapturedShot[]) => {
       for (const shot of captured) {
@@ -181,14 +195,6 @@ export default function App() {
             index: shot.index,
             blob: shot.photoBlob,
             filename: `photo-${shot.index}.jpg`,
-          });
-          // Store a compressed copy in Firestore so QR scans on phones work even on Vercel
-          await saveSessionAssetToFirestore({
-            sessionId,
-            kind: 'photo',
-            index: shot.index,
-            filename: `photo-${shot.index}.jpg`,
-            blob: shot.photoBlob,
           });
         } catch {
           // Continue uploading remaining items
@@ -209,15 +215,6 @@ export default function App() {
             filename: `video-${shot.index}.${ext}`,
             durationMs: shot.videoDurationMs,
           });
-          // Sync compact clips (<680KB) directly to Firestore for cross-device QR downloads
-          await saveSessionAssetToFirestore({
-            sessionId,
-            kind: 'video',
-            index: shot.index,
-            filename: `video-${shot.index}.${ext}`,
-            blob: shot.videoBlob,
-            durationMs: shot.videoDurationMs,
-          });
         } catch {
           // Continue uploading remaining items
         } finally {
@@ -234,13 +231,8 @@ export default function App() {
             qrDataUrl: refreshed.qrDataUrl || prev.qrDataUrl,
             shareUrl: refreshed.shareUrl || prev.shareUrl,
             finalPhoto: refreshed.finalPhoto?.url ? refreshed.finalPhoto : prev.finalPhoto,
+            finalVideo: refreshed.finalVideo?.url ? refreshed.finalVideo : prev.finalVideo,
           };
-        });
-        await saveSessionToFirestore(refreshed, {
-          photoCount: captured.length,
-          videoCount: captured.filter((s) => Boolean(s.videoBlob)).length,
-        }).catch((err) => {
-          console.warn('Firestore session sync skipped:', err);
         });
       } catch {
         // Keep existing session state
@@ -397,14 +389,23 @@ export default function App() {
       }
 
       setSession(finalized);
+      if (finalVideoUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(finalVideoUrlRef.current);
+      }
+      finalVideoUrlRef.current = '';
+      setFinalVideoUrl('');
+      setVideoEncodeError('');
+      setIsEncodingVideo(true);
       setStep('output');
 
-      // Persist finalized session record & compressed final strip to Firestore for cross-device QR downloads on Vercel
+      // Persist finalized session record & compressed final photo strip to Firestore for cross-device QR downloads
       void (async () => {
         try {
           await saveSessionToFirestore(finalized, {
-            photoCount: shots.length,
-            videoCount: shots.filter((s) => Boolean(s.videoBlob)).length,
+            photoCount: selectedIndices.length,
+            videoCount: selectedIndices.filter((idx) =>
+              Boolean(shots.find((s) => s.index === idx)?.videoBlob)
+            ).length,
           });
           await saveSessionAssetToFirestore({
             sessionId: finalized.id,
@@ -414,6 +415,80 @@ export default function App() {
           });
         } catch (err) {
           console.warn('Could not save session to Firestore:', err);
+        }
+      })();
+
+      // Encode the downloadable moving video photo strip from the CHOSEN shots only
+      const chosenSlots = selectedIndices.map((idx) => {
+        const shot = shots.find((s) => s.index === idx);
+        return {
+          photoUrl: shot?.photoUrl,
+          videoBlob: shot?.videoBlob || null,
+          durationMs: shot?.videoDurationMs,
+        };
+      });
+
+      void (async () => {
+        try {
+          const rendered = await renderVideoStrip({
+            layoutId,
+            filterId,
+            borderColorId,
+            slots: chosenSlots,
+            eventTitle: settings.eventTitle,
+            footerText: settings.layoutFooterText,
+            fontDisplay: settings.theme?.fontDisplay || 'Fraunces',
+          });
+
+          const localUrl = URL.createObjectURL(rendered.blob);
+          if (finalVideoUrlRef.current.startsWith('blob:')) {
+            URL.revokeObjectURL(finalVideoUrlRef.current);
+          }
+          finalVideoUrlRef.current = localUrl;
+          const filename = `final-video.${rendered.extension}`;
+          setFinalVideoUrl(localUrl);
+          setFinalVideoFilename(filename);
+
+          const uploadRes = await uploadSessionMedia({
+            sessionId: finalized.id,
+            kind: 'final-video',
+            blob: rendered.blob,
+            filename,
+            durationMs: rendered.durationMs,
+          }).catch(() => null);
+
+          await saveSessionAssetToFirestore({
+            sessionId: finalized.id,
+            kind: 'final-video',
+            filename,
+            blob: rendered.blob,
+            durationMs: rendered.durationMs,
+          }).catch((err) => {
+            console.warn('Could not save moving strip video to Firestore:', err);
+          });
+
+          setSession((prev) => {
+            if (!prev || prev.id !== finalized.id) return prev;
+            return {
+              ...prev,
+              finalVideo: {
+                filename,
+                mimeType: rendered.mimeType,
+                size: rendered.blob.size,
+                durationMs: rendered.durationMs,
+                url: uploadRes?.url || localUrl,
+                downloadUrl: uploadRes?.downloadUrl || localUrl,
+              },
+            };
+          });
+        } catch (err) {
+          setVideoEncodeError(
+            err instanceof Error
+              ? err.message
+              : 'Could not create moving video strip.'
+          );
+        } finally {
+          setIsEncodingVideo(false);
         }
       })();
     } catch (err) {
@@ -545,9 +620,18 @@ export default function App() {
     <OutputPage
       session={session}
       brandName={settings.brandName || "Sammy's"}
+      layoutId={activeLayout}
+      filterId={filterId}
+      borderColorId={borderColorId}
+      eventTitle={settings.eventTitle}
+      footerText={settings.layoutFooterText}
       finalImageDataUrl={finalImageDataUrl}
+      finalVideoUrl={finalVideoUrl}
+      finalVideoFilename={finalVideoFilename}
+      isEncodingVideo={isEncodingVideo}
+      videoEncodeError={videoEncodeError}
       shots={shots}
-      uploadingCount={uploadingCount}
+      selectedIndices={selectedIndices}
       onStartNew={resetToWelcome}
       onOpenDownloadPage={(sessionId) => navigate(`/session/${sessionId}`)}
     />

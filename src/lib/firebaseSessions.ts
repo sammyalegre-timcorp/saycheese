@@ -47,7 +47,7 @@ export interface FirestoreSessionDoc {
 }
 
 interface FirestoreAssetDoc {
-  kind: 'final' | 'photo' | 'video';
+  kind: 'final' | 'final-video' | 'photo' | 'video';
   index: number;
   filename: string;
   mimeType: string;
@@ -190,14 +190,15 @@ async function compressImageBlobToDataUrl(
 
 export async function saveSessionAssetToFirestore(params: {
   sessionId: string;
-  kind: 'final' | 'photo' | 'video';
+  kind: 'final' | 'final-video' | 'photo' | 'video';
   index?: number;
   filename: string;
   blob: Blob;
   durationMs?: number;
 }): Promise<boolean> {
-  const idx = params.kind === 'final' ? 0 : Math.min(8, Math.max(0, Math.round(params.index ?? 0)));
-  const assetId = params.kind === 'final' ? 'final' : `${params.kind}-${idx}`;
+  const isSingle = params.kind === 'final' || params.kind === 'final-video';
+  const idx = isSingle ? 0 : Math.min(8, Math.max(0, Math.round(params.index ?? 0)));
+  const assetId = isSingle ? params.kind : `${params.kind}-${idx}`;
 
   let dataUrl = '';
   let mimeType = (params.blob.type || '').split(';')[0].trim().toLowerCase();
@@ -219,8 +220,8 @@ export async function saveSessionAssetToFirestore(params: {
     approxSize = compressed.size;
     filename = `photo-${idx}.jpg`;
   } else {
-    // Only sync compact video clips directly into Firestore subcollection docs (< 1 MB limit)
-    if (params.blob.size > 680_000) {
+    // Only sync compact video files directly into Firestore subcollection docs (< 1 MB limit)
+    if (params.blob.size > 700_000) {
       return false;
     }
     if (!['video/webm', 'video/mp4', 'video/quicktime'].includes(mimeType)) {
@@ -250,7 +251,7 @@ export async function saveSessionAssetToFirestore(params: {
   };
 
   if (
-    params.kind === 'video' &&
+    (params.kind === 'video' || params.kind === 'final-video') &&
     typeof params.durationMs === 'number' &&
     Number.isFinite(params.durationMs) &&
     params.durationMs >= 0 &&
@@ -407,6 +408,15 @@ export async function loadSessionFromFirestore(sessionId: string): Promise<Booth
             url: asset.dataUrl,
             downloadUrl: asset.dataUrl,
           };
+        } else if (asset.kind === 'final-video') {
+          base.finalVideo = {
+            filename: asset.filename || 'final-video.webm',
+            mimeType: asset.mimeType || 'video/webm',
+            size: asset.size || 0,
+            durationMs: asset.durationMs,
+            url: asset.dataUrl,
+            downloadUrl: asset.dataUrl,
+          };
         } else if (asset.kind === 'photo') {
           photosByIndex.set(asset.index, {
             index: asset.index,
@@ -440,6 +450,15 @@ export async function loadSessionFromFirestore(sessionId: string): Promise<Booth
           filename: rec.filename,
           mimeType: rec.mimeType,
           size: rec.size,
+          url: blobUrl,
+          downloadUrl: blobUrl,
+        };
+      } else if (rec.kind === 'final-video') {
+        base.finalVideo = {
+          filename: rec.filename,
+          mimeType: rec.mimeType,
+          size: rec.size,
+          durationMs: rec.durationMs,
           url: blobUrl,
           downloadUrl: blobUrl,
         };

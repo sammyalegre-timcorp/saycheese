@@ -46,7 +46,7 @@ if (fs.existsSync(LEGACY_ADMIN_CRED_FILE)) {
 
 const VALID_SESSION_ID = /^[a-zA-Z0-9_-]{8,48}$/;
 const VALID_FILENAME =
-  /^(final\.(png|jpg|webp)|photo-[0-8]\.(jpg|png|webp)|video-[0-8]\.(webm|mp4|mov))$/;
+  /^(final\.(png|jpg|webp)|final-video\.(webm|mp4|mov)|photo-[0-8]\.(jpg|png|webp)|video-[0-8]\.(webm|mp4|mov))$/;
 
 const ALLOWED_IMAGE_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -346,6 +346,13 @@ async function decorateSession(req: Request, session: BoothSession): Promise<Boo
           downloadUrl: fileUrl(session.finalPhoto.filename, true),
         }
       : null,
+    finalVideo: session.finalVideo
+      ? {
+          ...session.finalVideo,
+          url: fileUrl(session.finalVideo.filename),
+          downloadUrl: fileUrl(session.finalVideo.filename, true),
+        }
+      : null,
     photos: [...session.photos]
       .sort((a, b) => a.index - b.index)
       .map((p) => ({
@@ -610,6 +617,40 @@ async function startServer() {
             filename,
             mimeType: baseMime,
             size: file.buffer.length,
+          };
+          writeSessionMeta(session);
+          res.json({
+            ok: true,
+            filename,
+            url: `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filename)}`,
+            downloadUrl: `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filename)}?download=1`,
+          });
+          return;
+        }
+
+        if (kind === 'final-video') {
+          const ext = ALLOWED_VIDEO_MIME[baseMime];
+          if (!ext) {
+            res.status(400).json({error: 'Unsupported video format for moving photo strip.'});
+            return;
+          }
+          const filename = `final-video.${ext}`;
+          const targetPath = path.resolve(dir, filename);
+          if (!isInsideDir(targetPath, dir)) {
+            res.status(400).json({error: 'Invalid filename.'});
+            return;
+          }
+          fs.writeFileSync(targetPath, file.buffer);
+          const rawDuration = Number(req.body?.durationMs);
+          const durationMs =
+            Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration <= 60_000
+              ? Math.round(rawDuration)
+              : undefined;
+          session.finalVideo = {
+            filename,
+            mimeType: baseMime,
+            size: file.buffer.length,
+            durationMs,
           };
           writeSessionMeta(session);
           res.json({

@@ -16,7 +16,7 @@ service cloud.firestore {
 
     function isValidAssetId(assetId) {
       return assetId is string
-        && assetId.matches('^(final|photo-[0-8]|video-[0-8])$');
+        && assetId.matches('^(final|final-video|photo-[0-8]|video-[0-8])$');
     }
 
     function incoming() {
@@ -113,7 +113,7 @@ service cloud.firestore {
       ];
       return data.keys().hasAll(requiredKeys)
         && data.keys().hasOnly(allowedKeys)
-        && data.kind in ['final', 'photo', 'video']
+        && data.kind in ['final', 'final-video', 'photo', 'video']
         && data.index is int
         && data.index >= 0
         && data.index <= 8

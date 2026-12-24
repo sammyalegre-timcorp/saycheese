@@ -1,12 +1,16 @@
 import {
   ArrowLeft,
   Check,
+  Copy,
+  Download,
   ExternalLink,
   Loader2,
   Palette,
+  QrCode,
   RotateCcw,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
 import {useCallback, useEffect, useState} from 'react';
 import {
@@ -21,6 +25,7 @@ import {
   deleteFirestoreSession,
   listFirestoreSessions,
 } from '../lib/firebaseSessions.ts';
+import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {
   DEFAULT_THEME,
   LAYOUTS,
@@ -43,13 +48,151 @@ type AdminTab = 'theme' | 'event' | 'controls' | 'instructions' | 'sessions';
 const SAMPLE_PREVIEW_IMAGE =
   '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg';
 
-const THEME_PRESET_PROMPTS = [
-  'Midnight Gold New Year’s Eve Gala',
-  'Sage Garden Outdoor Wedding',
-  'Retro 80s Neon Arcade Birthday',
-  'Minimalist Black & White Fashion Show',
-  'Warm Coastal Sunset Brunch',
-  'Cozy Autumn Harvest Festival',
+const READY_MADE_THEMES: BoothTheme[] = [
+  {
+    id: 'preset-christmas-red',
+    name: 'Christmas Red',
+    prompt: 'Christmas themed with red as the main color',
+    description: 'Snowy cream paired with classic holly red and evergreen ink.',
+    canvas: '#FBF6F4',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F3E7E3',
+    ink: '#1C2E24',
+    inkMuted: '#5C4440',
+    hairline: '#E6D2CC',
+    accent: '#B91C2E',
+    accentHover: '#961524',
+    accentText: '#FFFFFF',
+    darkroomBg: '#121916',
+    fontDisplay: 'Playfair Display',
+    defaultBorderColor: 'red',
+  },
+  {
+    id: 'preset-midnight-gold',
+    name: 'Midnight Gold',
+    prompt: 'Midnight gold New Year’s Eve gala',
+    description: 'Deep tuxedo obsidian lit by warm champagne gold.',
+    canvas: '#0F1014',
+    surface: '#171920',
+    surfaceAlt: '#21242E',
+    ink: '#F8F4EC',
+    inkMuted: '#BEB5A2',
+    hairline: '#2D313D',
+    accent: '#D4A843',
+    accentHover: '#BE922D',
+    accentText: '#111110',
+    darkroomBg: '#07080A',
+    fontDisplay: 'Playfair Display',
+    defaultBorderColor: 'black',
+  },
+  {
+    id: 'preset-sage-wedding',
+    name: 'Sage Wedding',
+    prompt: 'Sage garden outdoor wedding',
+    description: 'Soft linen ivory with botanical sage accents.',
+    canvas: '#F6F7F3',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E9EDE3',
+    ink: '#223127',
+    inkMuted: '#55665A',
+    hairline: '#D6DDD0',
+    accent: '#4F6F58',
+    accentHover: '#3E5945',
+    accentText: '#FFFFFF',
+    darkroomBg: '#101612',
+    fontDisplay: 'Fraunces',
+    defaultBorderColor: 'green',
+  },
+  {
+    id: 'preset-neon-arcade',
+    name: 'Neon Arcade',
+    prompt: 'Retro 80s neon arcade birthday',
+    description: 'Electric twilight slate powered by arcade magenta.',
+    canvas: '#120E24',
+    surface: '#1B1533',
+    surfaceAlt: '#251D44',
+    ink: '#F8F5FF',
+    inkMuted: '#C5B9E6',
+    hairline: '#362B61',
+    accent: '#E83A8C',
+    accentHover: '#CC2875',
+    accentText: '#FFFFFF',
+    darkroomBg: '#090612',
+    fontDisplay: 'Bricolage Grotesque',
+    defaultBorderColor: 'purple',
+  },
+  {
+    id: 'preset-blush-rose',
+    name: 'Blush Rose',
+    prompt: 'Blush pink rose celebration',
+    description: 'Silky rosewater canvas with romantic berry accents.',
+    canvas: '#FCF4F7',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F5E4EB',
+    ink: '#381625',
+    inkMuted: '#73485B',
+    hairline: '#EAD1DC',
+    accent: '#C9386B',
+    accentHover: '#A82A57',
+    accentText: '#FFFFFF',
+    darkroomBg: '#180B11',
+    fontDisplay: 'Playfair Display',
+    defaultBorderColor: 'pink',
+  },
+  {
+    id: 'preset-coastal-blue',
+    name: 'Coastal Blue',
+    prompt: 'Warm coastal sunset brunch',
+    description: 'Sunlit sea-glass cream with crisp coastal navy.',
+    canvas: '#F4F8FB',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E5EFF7',
+    ink: '#13283D',
+    inkMuted: '#4A647A',
+    hairline: '#D0DFEC',
+    accent: '#1E5FA8',
+    accentHover: '#164A85',
+    accentText: '#FFFFFF',
+    darkroomBg: '#0A131C',
+    fontDisplay: 'Outfit',
+    defaultBorderColor: 'blue',
+  },
+  {
+    id: 'preset-autumn-harvest',
+    name: 'Autumn Harvest',
+    prompt: 'Cozy autumn harvest festival',
+    description: 'Toasted parchment warmed by spiced terracotta.',
+    canvas: '#FAF4EC',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F0E3D3',
+    ink: '#2D1D14',
+    inkMuted: '#694D3E',
+    hairline: '#E2CEB8',
+    accent: '#B54A24',
+    accentHover: '#963A1A',
+    accentText: '#FFFFFF',
+    darkroomBg: '#140E0B',
+    fontDisplay: 'Fraunces',
+    defaultBorderColor: 'brown',
+  },
+  {
+    id: 'preset-monochrome',
+    name: 'Monochrome',
+    prompt: 'Minimalist black and white fashion show',
+    description: 'Stark gallery white with razor-sharp charcoal contrast.',
+    canvas: '#F5F5F5',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E8E8E8',
+    ink: '#0E0E0E',
+    inkMuted: '#525252',
+    hairline: '#D4D4D4',
+    accent: '#141414',
+    accentHover: '#2B2B2B',
+    accentText: '#FFFFFF',
+    darkroomBg: '#080808',
+    fontDisplay: 'DM Sans',
+    defaultBorderColor: 'black',
+  },
 ];
 
 export function AdminPage({
@@ -72,6 +215,9 @@ export function AdminPage({
   const [sessions, setSessions] = useState<BoothSession[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('theme');
+  const [qrModalSession, setQrModalSession] = useState<BoothSession | null>(null);
+  const [qrModalDataUrl, setQrModalDataUrl] = useState('');
+  const [qrCopied, setQrCopied] = useState(false);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -189,6 +335,42 @@ export function AdminPage({
       );
     } finally {
       setGeneratingTheme(false);
+    }
+  };
+
+  const handleApplyReadyTheme = async (theme: BoothTheme) => {
+    if (!draft) return;
+    setThemeError('');
+    setThemePrompt(theme.prompt);
+    const updatedDraft = {...draft, theme};
+    setDraft(updatedDraft);
+    onThemePreview(theme);
+    await handleSave(updatedDraft);
+    setSaveMessage(`Theme "${theme.name}" applied across the entire app.`);
+  };
+
+  const handleOpenSessionQr = async (s: BoothSession) => {
+    setQrModalSession(s);
+    setQrCopied(false);
+    setQrModalDataUrl(s.qrDataUrl || '');
+    try {
+      const shareUrl = s.shareUrl || buildSessionShareUrl(s.id);
+      const qr = s.qrDataUrl || (await generateQrDataUrl(shareUrl));
+      setQrModalDataUrl(qr);
+    } catch {
+      // Keep blank gracefully if QR generation fails
+    }
+  };
+
+  const handleCopyQrLink = async () => {
+    if (!qrModalSession) return;
+    const shareUrl = qrModalSession.shareUrl || buildSessionShareUrl(qrModalSession.id);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setQrCopied(true);
+      setTimeout(() => setQrCopied(false), 2000);
+    } catch {
+      // Clipboard may be blocked
     }
   };
 
@@ -389,18 +571,26 @@ export function AdminPage({
 
                 <div>
                   <p className="text-xs font-medium text-[var(--theme-ink-muted)]">
-                    Quick ideas
+                    Ready-made themes (instant apply)
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {THEME_PRESET_PROMPTS.map((preset) => (
+                    {READY_MADE_THEMES.map((preset) => (
                       <button
-                        key={preset}
+                        key={preset.id}
                         type="button"
-                        disabled={generatingTheme}
-                        onClick={() => void handleGenerateTheme(preset)}
-                        className="rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-50"
+                        disabled={saving || generatingTheme}
+                        onClick={() => void handleApplyReadyTheme(preset)}
+                        className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          activeTheme.id === preset.id
+                            ? 'border-[var(--theme-accent)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink)]'
+                            : 'border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
+                        }`}
                       >
-                        {preset}
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                          style={{backgroundColor: preset.accent}}
+                        />
+                        <span>{preset.name}</span>
                       </button>
                     ))}
                   </div>
@@ -811,15 +1001,25 @@ export function AdminPage({
                           {s.photos.length} photos · {s.videos.length} clips
                         </p>
                       </div>
-                      <div className="flex items-center justify-between border-t border-[var(--theme-hairline)] pt-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenSession(s.id)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-ink)] hover:text-[var(--theme-accent)]"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          <span>Open Downloads</span>
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--theme-hairline)] pt-2">
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onOpenSession(s.id)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--theme-ink)] hover:text-[var(--theme-accent)]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenSessionQr(s)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--theme-accent)] hover:opacity-80"
+                          >
+                            <QrCode className="h-3.5 w-3.5" />
+                            <span>QR Code</span>
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => void handleDeleteSession(s.id)}
@@ -891,6 +1091,95 @@ export function AdminPage({
             </button>
           </div>
         </footer>
+      )}
+
+      {/* Session QR Modal */}
+      {qrModalSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setQrModalSession(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="text-left">
+                <h2 className="font-display text-xl font-semibold text-[var(--theme-ink)]">
+                  {qrModalSession.eventTitle}
+                </h2>
+                <p className="font-mono text-[11px] text-[var(--theme-ink-muted)]">
+                  {qrModalSession.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalSession(null)}
+                aria-label="Close QR code modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--theme-ink-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex justify-center rounded-xl border border-[var(--theme-hairline)] bg-white p-4">
+              {qrModalDataUrl ? (
+                <img
+                  src={qrModalDataUrl}
+                  alt={`QR code for session ${qrModalSession.id}`}
+                  className="h-60 w-60 object-contain"
+                />
+              ) : (
+                <div className="flex h-60 w-60 items-center justify-center">
+                  <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-ink-muted)]" />
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              {qrModalDataUrl && (
+                <a
+                  href={qrModalDataUrl}
+                  download={`qr-${qrModalSession.id}.png`}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[var(--theme-ink)] px-3 py-2 text-xs font-semibold text-[var(--theme-surface)] hover:opacity-90"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download QR</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCopyQrLink()}
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-2 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)]"
+              >
+                {qrCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy Link</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const sid = qrModalSession.id;
+                setQrModalSession(null);
+                onOpenSession(sid);
+              }}
+              className="mt-2.5 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-4 py-2 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)]"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Open Download Page</span>
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
