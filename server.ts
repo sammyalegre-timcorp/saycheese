@@ -206,6 +206,16 @@ function sanitizeSettings(input: unknown, fallback: BoothSettings): BoothSetting
 
   const theme = obj.theme ? sanitizeTheme(obj.theme, fallback.theme) : fallback.theme;
 
+  const rawPin =
+    typeof obj.boothPin === 'string'
+      ? obj.boothPin.replace(/\D/g, '').slice(0, 8)
+      : fallback.boothPin ?? '1234';
+  const boothPin = rawPin.length >= 4 || rawPin.length === 0 ? rawPin : fallback.boothPin ?? '1234';
+  const boothPinEnabled =
+    typeof obj.boothPinEnabled === 'boolean'
+      ? obj.boothPinEnabled
+      : fallback.boothPinEnabled ?? true;
+
   return {
     brandName,
     eventTitle,
@@ -215,6 +225,8 @@ function sanitizeSettings(input: unknown, fallback: BoothSettings): BoothSetting
     enabledLayouts,
     instructions,
     theme,
+    boothPin,
+    boothPinEnabled,
     updatedAt: new Date().toISOString(),
   };
 }

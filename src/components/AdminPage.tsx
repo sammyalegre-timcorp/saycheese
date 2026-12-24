@@ -4,7 +4,10 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Loader2,
+  Lock,
   Minus,
   Palette,
   Plus,
@@ -420,6 +423,7 @@ export function AdminPage({
   const [qrModalSession, setQrModalSession] = useState<BoothSession | null>(null);
   const [qrModalDataUrl, setQrModalDataUrl] = useState('');
   const [qrCopied, setQrCopied] = useState(false);
+  const [showPin, setShowPin] = useState(false);
 
   const onThemePreviewRef = useRef(onThemePreview);
   useEffect(() => {
@@ -500,11 +504,21 @@ export function AdminPage({
   const handleSave = async (nextDraft?: BoothSettings) => {
     const payload = nextDraft ?? draft;
     if (!payload) return;
+    const cleanedPin = (payload.boothPin ?? '1234').replace(/\D/g, '').slice(0, 8);
+    if (payload.boothPinEnabled !== false && cleanedPin.length > 0 && cleanedPin.length < 4) {
+      setSaveError('Booth PIN must be 4 to 8 digits (or turn the lock off).');
+      return;
+    }
+    const normalizedPayload: BoothSettings = {
+      ...payload,
+      boothPin: cleanedPin || (payload.boothPinEnabled !== false ? '1234' : ''),
+      boothPinEnabled: payload.boothPinEnabled !== false && (cleanedPin.length >= 4 || payload.boothPinEnabled === undefined),
+    };
     setSaving(true);
     setSaveError('');
     setSaveMessage('');
     try {
-      const updated = await saveAdminSettings(payload);
+      const updated = await saveAdminSettings(normalizedPayload);
       setDraft(updated);
       onSettingsUpdated(updated);
       onThemePreview(updated.theme);
@@ -1013,141 +1027,210 @@ export function AdminPage({
           </div>
         )}
 
-        {/* TAB 3: TIMER & LAYOUTS */}
+        {/* TAB 3: TIMER, LAYOUTS & BOOTH PIN */}
         {activeTab === 'controls' && draft && (
-          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-2">
-            <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">
-              <div className="flex items-center justify-between gap-4">
-                <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                  Countdown Timer
-                </h1>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label="Decrease countdown seconds"
-                    disabled={draft.countdownSeconds <= 2}
-                    onClick={() => {
-                      setDraft({
-                        ...draft,
-                        countdownSeconds: Math.max(2, draft.countdownSeconds - 1),
-                      });
-                      setSaveMessage('');
-                    }}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
-                  >
-                    <Minus className="h-4 w-4" />
-                  </button>
-                  <span className="min-w-[3rem] text-center font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
-                    {draft.countdownSeconds}s
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Increase countdown seconds"
-                    disabled={draft.countdownSeconds >= 15}
-                    onClick={() => {
-                      setDraft({
-                        ...draft,
-                        countdownSeconds: Math.min(15, draft.countdownSeconds + 1),
-                      });
-                      setSaveMessage('');
-                    }}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-              <p className="text-sm text-[var(--theme-ink-muted)]">
-                Duration before each of the 9 pictures is captured (2–15 seconds). Default is 5 seconds.
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {[3, 4, 5, 7, 10].map((sec) => {
-                  const active = draft.countdownSeconds === sec;
-                  return (
+          <div className="flex flex-1 flex-col gap-5 md:min-h-0">
+            <div className="grid flex-1 gap-5 md:min-h-0 lg:grid-cols-2">
+              <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
+                <div className="flex items-center justify-between gap-4">
+                  <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                    Countdown Timer
+                  </h1>
+                  <div className="flex items-center gap-2">
                     <button
-                      key={sec}
                       type="button"
+                      aria-label="Decrease countdown seconds"
+                      disabled={draft.countdownSeconds <= 2}
                       onClick={() => {
-                        setDraft({...draft, countdownSeconds: sec});
+                        setDraft({
+                          ...draft,
+                          countdownSeconds: Math.max(2, draft.countdownSeconds - 1),
+                        });
                         setSaveMessage('');
                       }}
-                      className={`min-h-[44px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
-                        active
-                          ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                          : 'border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
-                      }`}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
                     >
-                      {sec}s
+                      <Minus className="h-4 w-4" />
                     </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center gap-3 pt-1">
-                <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">2s</span>
-                <input
-                  type="range"
-                  min={2}
-                  max={15}
-                  step={1}
-                  aria-label="Countdown duration in seconds"
-                  value={draft.countdownSeconds}
-                  onChange={(e) => {
-                    const nextVal = Math.min(15, Math.max(2, Number(e.target.value) || 5));
-                    setDraft({...draft, countdownSeconds: nextVal});
-                    setSaveMessage('');
-                  }}
-                  className="h-2 flex-1 cursor-pointer accent-[var(--theme-accent)]"
-                />
-                <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">15s</span>
-              </div>
-            </section>
-
-            <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                  Available Photo Layouts
-                </h2>
-                <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
-                  Enable or disable layouts guests can pick. At least one layout stays active.
-                </p>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {LAYOUTS.map((layout) => {
-                  const enabled = draft.enabledLayouts.includes(layout.id);
-                  const locked = enabled && draft.enabledLayouts.length === 1;
-                  return (
+                    <span className="min-w-[3rem] text-center font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
+                      {draft.countdownSeconds}s
+                    </span>
                     <button
-                      key={layout.id}
                       type="button"
-                      onClick={() => toggleLayout(layout.id)}
-                      disabled={locked}
-                      aria-pressed={enabled}
-                      className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3.5 text-left transition-colors ${
-                        enabled
-                          ? 'border-[var(--theme-ink)] bg-[var(--theme-canvas)]'
-                          : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] opacity-60 hover:opacity-100'
-                      } disabled:cursor-not-allowed`}
+                      aria-label="Increase countdown seconds"
+                      disabled={draft.countdownSeconds >= 15}
+                      onClick={() => {
+                        setDraft({
+                          ...draft,
+                          countdownSeconds: Math.min(15, draft.countdownSeconds + 1),
+                        });
+                        setSaveMessage('');
+                      }}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--theme-ink)]">
-                          {layout.name}
-                        </p>
-                        <p className="text-xs text-[var(--theme-ink-muted)]">
-                          {layout.description}
-                        </p>
-                      </div>
-                      <span
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border ${
-                          enabled
-                            ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                            : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] text-transparent'
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-sm text-[var(--theme-ink-muted)]">
+                  Duration before each of the 9 pictures is captured (2–15 seconds). Default is 5 seconds.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {[3, 4, 5, 7, 10].map((sec) => {
+                    const active = draft.countdownSeconds === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => {
+                          setDraft({...draft, countdownSeconds: sec});
+                          setSaveMessage('');
+                        }}
+                        className={`min-h-[42px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
+                          active
+                            ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                            : 'border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
                         }`}
                       >
-                        <Check className="h-3.5 w-3.5" />
-                      </span>
-                    </button>
-                  );
-                })}
+                        {sec}s
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3 pt-1">
+                  <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">2s</span>
+                  <input
+                    type="range"
+                    min={2}
+                    max={15}
+                    step={1}
+                    aria-label="Countdown duration in seconds"
+                    value={draft.countdownSeconds}
+                    onChange={(e) => {
+                      const nextVal = Math.min(15, Math.max(2, Number(e.target.value) || 5));
+                      setDraft({...draft, countdownSeconds: nextVal});
+                      setSaveMessage('');
+                    }}
+                    className="h-2 flex-1 cursor-pointer accent-[var(--theme-accent)]"
+                  />
+                  <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">15s</span>
+                </div>
+              </section>
+
+              <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                    Available Photo Layouts
+                  </h2>
+                  <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
+                    Enable or disable layouts guests can pick. At least one layout stays active.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {LAYOUTS.map((layout) => {
+                    const enabled = draft.enabledLayouts.includes(layout.id);
+                    const locked = enabled && draft.enabledLayouts.length === 1;
+                    return (
+                      <button
+                        key={layout.id}
+                        type="button"
+                        onClick={() => toggleLayout(layout.id)}
+                        disabled={locked}
+                        aria-pressed={enabled}
+                        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors ${
+                          enabled
+                            ? 'border-[var(--theme-ink)] bg-[var(--theme-canvas)]'
+                            : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] opacity-60 hover:opacity-100'
+                        } disabled:cursor-not-allowed`}
+                      >
+                        <div>
+                          <p className="text-sm font-semibold text-[var(--theme-ink)]">
+                            {layout.name}
+                          </p>
+                          <p className="text-xs text-[var(--theme-ink-muted)]">
+                            {layout.description}
+                          </p>
+                        </div>
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border ${
+                            enabled
+                              ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                              : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] text-transparent'
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+
+            {/* Compact Booth Access PIN control */}
+            <section className="flex shrink-0 flex-col gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--theme-accent)]/12 text-[var(--theme-accent)]">
+                  <Lock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-semibold leading-tight text-[var(--theme-ink)]">
+                    Main Page PIN Lock
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[var(--theme-ink-muted)]">
+                    Keep the photo booth private behind a 4–8 digit PIN. QR download links stay open for guests.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.boothPinEnabled !== false}
+                  onClick={() => {
+                    setDraft({
+                      ...draft,
+                      boothPinEnabled: draft.boothPinEnabled === false,
+                      boothPin: draft.boothPin || '1234',
+                    });
+                    setSaveMessage('');
+                  }}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    draft.boothPinEnabled !== false
+                      ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                      : 'border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink-muted)]'
+                  }`}
+                >
+                  <span>{draft.boothPinEnabled !== false ? 'PIN Required' : 'Unlocked'}</span>
+                </button>
+
+                <div className="relative flex items-center">
+                  <input
+                    id="booth-pin-input"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    maxLength={8}
+                    disabled={draft.boothPinEnabled === false}
+                    aria-label="Main page PIN code"
+                    placeholder="1234"
+                    value={draft.boothPin ?? '1234'}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+                      setDraft({...draft, boothPin: digits});
+                      setSaveMessage('');
+                    }}
+                    className="min-h-[40px] w-36 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] pl-3 pr-9 font-mono text-sm font-semibold tracking-widest text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none disabled:opacity-45"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                    className="absolute right-2.5 text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+                  >
+                    {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
             </section>
           </div>

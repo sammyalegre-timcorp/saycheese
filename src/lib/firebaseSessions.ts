@@ -538,6 +538,7 @@ export async function loadSettingsFromFirestore(): Promise<BoothSettings | null>
 
 export async function saveSettingsToFirestore(settings: BoothSettings): Promise<void> {
   try {
+    const cleanedPin = (settings.boothPin ?? '1234').replace(/\D/g, '').slice(0, 8);
     const payload: BoothSettings = {
       brandName: clampString(settings.brandName, 48, "Sammy's") || "Sammy's",
       eventTitle: clampString(settings.eventTitle, 80, 'The Winter Gala 2026') || 'The Winter Gala 2026',
@@ -547,6 +548,8 @@ export async function saveSettingsToFirestore(settings: BoothSettings): Promise<
       enabledLayouts: settings.enabledLayouts.slice(0, 4),
       instructions: settings.instructions.slice(0, 5),
       theme: settings.theme,
+      boothPin: cleanedPin.length >= 4 || cleanedPin.length === 0 ? cleanedPin : '1234',
+      boothPinEnabled: settings.boothPinEnabled !== false,
       updatedAt: settings.updatedAt || new Date().toISOString(),
     };
     await setDoc(doc(db, 'settings', SETTINGS_DOC_PATH), payload);

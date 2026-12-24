@@ -172,8 +172,21 @@ service cloud.firestore {
         'theme',
         'updatedAt'
       ];
+      let allowedKeys = [
+        'brandName',
+        'eventTitle',
+        'welcomeMessage',
+        'layoutFooterText',
+        'countdownSeconds',
+        'enabledLayouts',
+        'instructions',
+        'theme',
+        'boothPin',
+        'boothPinEnabled',
+        'updatedAt'
+      ];
       return data.keys().hasAll(requiredKeys)
-        && data.keys().hasOnly(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 48
         && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 80
         && data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 400
@@ -182,6 +195,8 @@ service cloud.firestore {
         && data.enabledLayouts is list && data.enabledLayouts.size() >= 1 && data.enabledLayouts.size() <= 4
         && data.instructions is list && data.instructions.size() == 5
         && isValidTheme(data.theme)
+        && (!('boothPin' in data) || (data.boothPin is string && (data.boothPin == '' || data.boothPin.matches('^\\d{4,8}$'))))
+        && (!('boothPinEnabled' in data) || data.boothPinEnabled is bool)
         && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 

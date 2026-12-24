@@ -5,6 +5,7 @@
 
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AdminPage} from './components/AdminPage.tsx';
+import {BoothPinGate} from './components/BoothPinGate.tsx';
 import {CapturePage, type CapturedShot} from './components/CapturePage.tsx';
 import {EditPhotosPage} from './components/EditPhotosPage.tsx';
 import {LayoutSelectPage} from './components/LayoutSelectPage.tsx';
@@ -35,6 +36,7 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
   getLayoutById,
+  isBoothPinActive,
   resolveThemeStyle,
   type BoothSession,
   type BoothSettings,
@@ -105,6 +107,13 @@ export default function App() {
   );
   const [settings, setSettings] = useState<BoothSettings>(DEFAULT_SETTINGS);
   const [previewTheme, setPreviewTheme] = useState<BoothTheme | null>(null);
+  const [unlockedPin, setUnlockedPin] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('sammys-booth-unlocked-pin') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [step, setStep] = useState<BoothStep>('welcome');
   const [selectedLayout, setSelectedLayout] = useState<LayoutId | null>(null);
@@ -751,6 +760,37 @@ export default function App() {
   const activeLayout: LayoutId =
     selectedLayout || settings.enabledLayouts[0] || 'strip-4';
 
+  const pinRequired = isBoothPinActive(settings);
+  const currentPin = (settings.boothPin ?? '1234').trim();
+  const isBoothLocked = pinRequired && unlockedPin !== currentPin;
+
+  const handleUnlockBooth = (pin: string) => {
+    setUnlockedPin(pin);
+    try {
+      sessionStorage.setItem('sammys-booth-unlocked-pin', pin);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleLockBooth = () => {
+    setUnlockedPin('');
+    try {
+      sessionStorage.removeItem('sammys-booth-unlocked-pin');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  if (step === 'welcome' && isBoothLocked) {
+    return renderWithBackdrop(
+      <BoothPinGate
+        settings={{...settings, boothPin: currentPin}}
+        onUnlock={handleUnlockBooth}
+      />
+    );
+  }
+
   if (step === 'welcome') {
     return renderWithBackdrop(
       <WelcomePage
@@ -759,6 +799,7 @@ export default function App() {
           void refreshSettings();
           setStep('layout');
         }}
+        onLock={pinRequired ? handleLockBooth : undefined}
       />
     );
   }

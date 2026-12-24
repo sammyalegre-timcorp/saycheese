@@ -1,4 +1,4 @@
-import {ArrowRight, Camera} from 'lucide-react';
+import {ArrowRight, Camera, Lock} from 'lucide-react';
 import {useState} from 'react';
 import type {BoothSettings} from '../shared/types.ts';
 import {ThemeEmblem} from './ThemeBackdrop.tsx';
@@ -6,12 +6,13 @@ import {ThemeEmblem} from './ThemeBackdrop.tsx';
 interface WelcomePageProps {
   settings: BoothSettings;
   onStart: () => void;
+  onLock?: () => void;
 }
 
 const HERO_IMAGE_PATH =
   '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg';
 
-export function WelcomePage({settings, onStart}: WelcomePageProps) {
+export function WelcomePage({settings, onStart, onLock}: WelcomePageProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
   return (
@@ -22,9 +23,22 @@ export function WelcomePage({settings, onStart}: WelcomePageProps) {
           <ThemeEmblem theme={settings.theme} className="h-5 w-5 text-[var(--theme-accent)]" />
           <span>{settings.brandName || "Sammy's"}</span>
         </span>
-        <span className="text-sm font-medium text-[var(--theme-ink-muted)] whitespace-nowrap shrink-0 tabular-nums">
-          9 Shots · {settings.countdownSeconds}s Timer
-        </span>
+        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+          <span className="text-sm font-medium text-[var(--theme-ink-muted)] tabular-nums">
+            9 Shots · {settings.countdownSeconds}s Timer
+          </span>
+          {onLock && (
+            <button
+              type="button"
+              onClick={onLock}
+              aria-label="Lock photo booth"
+              title="Lock booth"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] text-[var(--theme-ink-muted)] transition-colors hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
+            >
+              <Lock className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-between gap-4 px-6 pb-6 pt-1 md:min-h-0 md:px-10">

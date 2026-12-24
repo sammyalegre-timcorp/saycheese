@@ -184,6 +184,8 @@ export interface BoothSettings {
   enabledLayouts: LayoutId[];
   instructions: InstructionStep[];
   theme: BoothTheme;
+  boothPin?: string;
+  boothPinEnabled?: boolean;
   updatedAt: string;
 }
 
@@ -516,8 +518,17 @@ export const DEFAULT_SETTINGS: BoothSettings = {
     },
   ],
   theme: DEFAULT_THEME,
+  boothPin: '1234',
+  boothPinEnabled: true,
   updatedAt: new Date(0).toISOString(),
 };
+
+export function isBoothPinActive(settings?: Partial<BoothSettings> | null): boolean {
+  if (!settings) return false;
+  if (settings.boothPinEnabled === false) return false;
+  const pin = (settings.boothPin ?? '1234').trim();
+  return /^\d{4,8}$/.test(pin);
+}
 
 export function getLayoutById(id: LayoutId): LayoutDefinition {
   return LAYOUTS.find((l) => l.id === id) ?? LAYOUTS[1];
