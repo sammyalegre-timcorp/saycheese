@@ -1,0 +1,6 @@
+{
+  "name": "Atelier Booth",
+  "description": "Event photo booth web application for capturing 9 shots with behind-the-scenes countdown videos, customizing photo strips with filters and borders, QR code downloads, printing, and password-protected admin controls.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,376 @@
+export type LayoutId = 'strip-3' | 'strip-4' | 'grid-4' | 'grid-6';
+
+export type FilterId =
+  | 'original'
+  | 'bw'
+  | 'vibrant'
+  | 'sepia'
+  | 'vintage'
+  | 'warm'
+  | 'cool';
+
+export type BorderColorId =
+  | 'black'
+  | 'white'
+  | 'pink'
+  | 'red'
+  | 'blue'
+  | 'purple'
+  | 'yellow'
+  | 'green'
+  | 'brown'
+  | 'gray';
+
+export type ThemeFontDisplay =
+  | 'Fraunces'
+  | 'Playfair Display'
+  | 'Outfit'
+  | 'Bricolage Grotesque'
+  | 'DM Sans';
+
+export const ALLOWED_DISPLAY_FONTS: ThemeFontDisplay[] = [
+  'Fraunces',
+  'Playfair Display',
+  'Outfit',
+  'Bricolage Grotesque',
+  'DM Sans',
+];
+
+export interface BoothTheme {
+  id: string;
+  name: string;
+  prompt: string;
+  description: string;
+  canvas: string;
+  surface: string;
+  surfaceAlt: string;
+  ink: string;
+  inkMuted: string;
+  hairline: string;
+  accent: string;
+  accentHover: string;
+  accentText: string;
+  darkroomBg: string;
+  fontDisplay: ThemeFontDisplay;
+  defaultBorderColor: BorderColorId;
+}
+
+export const DEFAULT_THEME: BoothTheme = {
+  id: 'default-editorial',
+  name: 'Editorial Studio',
+  prompt: 'Warm archival paper with crisp charcoal ink and classic cinnabar red',
+  description: 'Warm off-white studio canvas paired with stark ink and shutter red accents.',
+  canvas: '#F7F6F2',
+  surface: '#FFFFFF',
+  surfaceAlt: '#EFEDE6',
+  ink: '#111110',
+  inkMuted: '#5C5A52',
+  hairline: '#E2DFD7',
+  accent: '#D92D45',
+  accentHover: '#B82035',
+  accentText: '#FFFFFF',
+  darkroomBg: '#0B0B0C',
+  fontDisplay: 'Fraunces',
+  defaultBorderColor: 'white',
+};
+
+export interface LayoutDefinition {
+  id: LayoutId;
+  name: string;
+  description: string;
+  photoCount: number;
+  cols: number;
+  rows: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+export interface FilterDefinition {
+  id: FilterId;
+  name: string;
+  cssFilter: string;
+  description: string;
+}
+
+export interface BorderColorDefinition {
+  id: BorderColorId;
+  name: string;
+  hex: string;
+  textColor: string;
+  subTextColor: string;
+  swatchBorder: string;
+}
+
+export interface InstructionStep {
+  number: number;
+  title: string;
+  description: string;
+}
+
+export interface BoothSettings {
+  brandName: string;
+  eventTitle: string;
+  welcomeMessage: string;
+  layoutFooterText: string;
+  countdownSeconds: number;
+  enabledLayouts: LayoutId[];
+  instructions: InstructionStep[];
+  theme: BoothTheme;
+  updatedAt: string;
+}
+
+export interface SessionMediaFile {
+  index: number;
+  filename: string;
+  mimeType: string;
+  size: number;
+  durationMs?: number;
+  url?: string;
+  downloadUrl?: string;
+}
+
+export interface BoothSession {
+  id: string;
+  createdAt: string;
+  layoutId: LayoutId;
+  filterId: FilterId;
+  borderColorId: BorderColorId;
+  selectedIndices: number[];
+  eventTitle: string;
+  layoutFooterText: string;
+  finalPhoto: {
+    filename: string;
+    mimeType: string;
+    size: number;
+    url?: string;
+    downloadUrl?: string;
+  } | null;
+  photos: SessionMediaFile[];
+  videos: SessionMediaFile[];
+  shareUrl?: string;
+  qrDataUrl?: string;
+}
+
+export const LAYOUTS: LayoutDefinition[] = [
+  {
+    id: 'strip-3',
+    name: '3-Layer Layout',
+    description: '3 vertically arranged photos',
+    photoCount: 3,
+    cols: 1,
+    rows: 3,
+    canvasWidth: 900,
+    canvasHeight: 2250,
+  },
+  {
+    id: 'strip-4',
+    name: '4-Layer Layout',
+    description: '4 vertically arranged photos',
+    photoCount: 4,
+    cols: 1,
+    rows: 4,
+    canvasWidth: 900,
+    canvasHeight: 2800,
+  },
+  {
+    id: 'grid-4',
+    name: '4-Photo Grid',
+    description: '4 photos in a 2×2 grid',
+    photoCount: 4,
+    cols: 2,
+    rows: 2,
+    canvasWidth: 1600,
+    canvasHeight: 1560,
+  },
+  {
+    id: 'grid-6',
+    name: '6-Layer Layout',
+    description: '6 photos in a 2×3 grid',
+    photoCount: 6,
+    cols: 2,
+    rows: 3,
+    canvasWidth: 1500,
+    canvasHeight: 2040,
+  },
+];
+
+export const FILTERS: FilterDefinition[] = [
+  {
+    id: 'original',
+    name: 'Original',
+    cssFilter: 'none',
+    description: 'Natural, untouched capture',
+  },
+  {
+    id: 'bw',
+    name: 'Black & White',
+    cssFilter: 'grayscale(100%) contrast(1.12) brightness(1.02)',
+    description: 'Crisp classic monochrome',
+  },
+  {
+    id: 'vibrant',
+    name: 'Colored',
+    cssFilter: 'saturate(1.42) contrast(1.08) brightness(1.03)',
+    description: 'Rich, vibrant color pop',
+  },
+  {
+    id: 'sepia',
+    name: 'Sepia',
+    cssFilter: 'sepia(88%) contrast(1.05) brightness(0.98)',
+    description: 'Warm archival bronze tone',
+  },
+  {
+    id: 'vintage',
+    name: 'Vintage',
+    cssFilter: 'sepia(32%) contrast(0.92) brightness(1.06) saturate(0.82)',
+    description: 'Soft faded film print',
+  },
+  {
+    id: 'warm',
+    name: 'Warm',
+    cssFilter: 'sepia(22%) saturate(1.18) brightness(1.04) hue-rotate(-8deg)',
+    description: 'Golden studio glow',
+  },
+  {
+    id: 'cool',
+    name: 'Cool',
+    cssFilter: 'contrast(1.05) saturate(0.95) brightness(1.02) hue-rotate(14deg)',
+    description: 'Crisp daylight blue shift',
+  },
+];
+
+export const BORDER_COLORS: BorderColorDefinition[] = [
+  {
+    id: 'black',
+    name: 'Black',
+    hex: '#141413',
+    textColor: '#F7F6F2',
+    subTextColor: '#A8A69E',
+    swatchBorder: '#141413',
+  },
+  {
+    id: 'white',
+    name: 'White',
+    hex: '#FFFFFF',
+    textColor: '#141413',
+    subTextColor: '#6B6961',
+    swatchBorder: '#D4D1C7',
+  },
+  {
+    id: 'pink',
+    name: 'Pink',
+    hex: '#F6C2D2',
+    textColor: '#3B1222',
+    subTextColor: '#6E354A',
+    swatchBorder: '#E5A3B7',
+  },
+  {
+    id: 'red',
+    name: 'Red',
+    hex: '#B82035',
+    textColor: '#FFF7F8',
+    subTextColor: '#F2C7CE',
+    swatchBorder: '#9A172A',
+  },
+  {
+    id: 'blue',
+    name: 'Blue',
+    hex: '#1E4378',
+    textColor: '#F5F8FD',
+    subTextColor: '#BFD0EB',
+    swatchBorder: '#16335D',
+  },
+  {
+    id: 'purple',
+    name: 'Purple',
+    hex: '#4F2D75',
+    textColor: '#FAF7FD',
+    subTextColor: '#D6C5EB',
+    swatchBorder: '#3C205C',
+  },
+  {
+    id: 'yellow',
+    name: 'Yellow',
+    hex: '#F3C94B',
+    textColor: '#2B2106',
+    subTextColor: '#5C4810',
+    swatchBorder: '#D9AE2E',
+  },
+  {
+    id: 'green',
+    name: 'Green',
+    hex: '#1F5B42',
+    textColor: '#F4FBF7',
+    subTextColor: '#BEDCC9',
+    swatchBorder: '#174532',
+  },
+  {
+    id: 'brown',
+    name: 'Brown',
+    hex: '#5D3D2B',
+    textColor: '#FAF5F1',
+    subTextColor: '#DEC8B9',
+    swatchBorder: '#462C1E',
+  },
+  {
+    id: 'gray',
+    name: 'Gray',
+    hex: '#7A7D82',
+    textColor: '#FFFFFF',
+    subTextColor: '#E1E3E6',
+    swatchBorder: '#616469',
+  },
+];
+
+export const TOTAL_CAPTURE_SHOTS = 9;
+
+export const DEFAULT_SETTINGS: BoothSettings = {
+  brandName: "Sammy's",
+  eventTitle: 'The Winter Gala 2026',
+  welcomeMessage:
+    'Step into the frame, strike your best poses, and take home printed keepsakes along with behind-the-scenes clips from every countdown.',
+  layoutFooterText: 'December 24, 2026 · Memories Made Together',
+  countdownSeconds: 5,
+  enabledLayouts: ['strip-3', 'strip-4', 'grid-4', 'grid-6'],
+  instructions: [
+    {
+      number: 1,
+      title: 'Choose Layout',
+      description: 'Select your preferred photo strip layout.',
+    },
+    {
+      number: 2,
+      title: 'Take Pictures',
+      description: 'Get ready! You will have 5 seconds before each picture is taken.',
+    },
+    {
+      number: 3,
+      title: 'Choose Pictures',
+      description: 'Select your favorite shots from the 9 pictures captured.',
+    },
+    {
+      number: 4,
+      title: 'Edit Your Photos',
+      description: 'Customize your pictures using filters and border colors.',
+    },
+    {
+      number: 5,
+      title: 'Print & Save',
+      description: 'Scan the QR code to download your finished photo and video.',
+    },
+  ],
+  theme: DEFAULT_THEME,
+  updatedAt: new Date(0).toISOString(),
+};
+
+export function getLayoutById(id: LayoutId): LayoutDefinition {
+  return LAYOUTS.find((l) => l.id === id) ?? LAYOUTS[1];
+}
+
+export function getFilterById(id: FilterId): FilterDefinition {
+  return FILTERS.find((f) => f.id === id) ?? FILTERS[0];
+}
+
+export function getBorderColorById(id: BorderColorId): BorderColorDefinition {
+  return BORDER_COLORS.find((c) => c.id === id) ?? BORDER_COLORS[1];
+}

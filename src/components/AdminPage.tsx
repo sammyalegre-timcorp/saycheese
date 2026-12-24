@@ -1,0 +1,866 @@
+import {
+  ArrowLeft,
+  Check,
+  ExternalLink,
+  Loader2,
+  Palette,
+  RotateCcw,
+  Save,
+  Trash2,
+} from 'lucide-react';
+import {useCallback, useEffect, useState} from 'react';
+import {
+  deleteAdminSession,
+  fetchAdminSessions,
+  fetchBoothSettings,
+  generateAdminTheme,
+  resetAdminSettings,
+  saveAdminSettings,
+} from '../lib/api.ts';
+import {
+  DEFAULT_THEME,
+  LAYOUTS,
+  type BoothSession,
+  type BoothSettings,
+  type BoothTheme,
+  type LayoutId,
+} from '../shared/types.ts';
+import {PhotoStripPreview} from './PhotoStripPreview.tsx';
+
+interface AdminPageProps {
+  onSettingsUpdated: (settings: BoothSettings) => void;
+  onThemePreview: (theme: BoothTheme) => void;
+  onGoToBooth: () => void;
+  onOpenSession: (sessionId: string) => void;
+}
+
+type AdminTab = 'theme' | 'event' | 'controls' | 'instructions' | 'sessions';
+
+const SAMPLE_PREVIEW_IMAGE =
+  '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg';
+
+const THEME_PRESET_PROMPTS = [
+  'Midnight Gold New Year’s Eve Gala',
+  'Sage Garden Outdoor Wedding',
+  'Retro 80s Neon Arcade Birthday',
+  'Minimalist Black & White Fashion Show',
+  'Warm Coastal Sunset Brunch',
+  'Cozy Autumn Harvest Festival',
+];
+
+export function AdminPage({
+  onSettingsUpdated,
+  onThemePreview,
+  onGoToBooth,
+  onOpenSession,
+}: AdminPageProps) {
+  const [draft, setDraft] = useState<BoothSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const [themePrompt, setThemePrompt] = useState('');
+  const [generatingTheme, setGeneratingTheme] = useState(false);
+  const [themeError, setThemeError] = useState('');
+
+  const [sessions, setSessions] = useState<BoothSession[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [activeTab, setActiveTab] = useState<AdminTab>('theme');
+
+  const loadAdminData = useCallback(async () => {
+    setLoading(true);
+    setLoadingSessions(true);
+    try {
+      const [settingsData, sessionsData] = await Promise.all([
+        fetchBoothSettings(),
+        fetchAdminSessions(),
+      ]);
+      setDraft(settingsData);
+      setThemePrompt(settingsData.theme?.prompt || '');
+      setSessions(sessionsData);
+      if (settingsData.theme) {
+        onThemePreview(settingsData.theme);
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to load admin data.');
+    } finally {
+      setLoading(false);
+      setLoadingSessions(false);
+    }
+  }, [onThemePreview]);
+
+  useEffect(() => {
+    void loadAdminData();
+  }, [loadAdminData]);
+
+  const toggleLayout = (layoutId: LayoutId) => {
+    if (!draft) return;
+    const exists = draft.enabledLayouts.includes(layoutId);
+    if (exists && draft.enabledLayouts.length === 1) {
+      return;
+    }
+    const next = exists
+      ? draft.enabledLayouts.filter((id) => id !== layoutId)
+      : [...draft.enabledLayouts, layoutId];
+    setDraft({...draft, enabledLayouts: next});
+    setSaveMessage('');
+  };
+
+  const updateInstruction = (
+    idx: number,
+    field: 'title' | 'description',
+    value: string
+  ) => {
+    if (!draft) return;
+    const next = draft.instructions.map((step, i) =>
+      i === idx ? {...step, [field]: value} : step
+    );
+    setDraft({...draft, instructions: next});
+    setSaveMessage('');
+  };
+
+  const handleSave = async (nextDraft?: BoothSettings) => {
+    const payload = nextDraft ?? draft;
+    if (!payload) return;
+    setSaving(true);
+    setSaveError('');
+    setSaveMessage('');
+    try {
+      const updated = await saveAdminSettings(payload);
+      setDraft(updated);
+      onSettingsUpdated(updated);
+      onThemePreview(updated.theme);
+      setSaveMessage('Changes saved and applied across the photo booth.');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleGenerateTheme = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? themePrompt).trim();
+    if (!prompt || !draft) {
+      setThemeError('Describe the event theme you want to create.');
+      return;
+    }
+    setThemePrompt(prompt);
+    setGeneratingTheme(true);
+    setThemeError('');
+    setSaveMessage('');
+    try {
+      const generated = await generateAdminTheme(prompt);
+      const updatedDraft = {...draft, theme: generated};
+      setDraft(updatedDraft);
+      onThemePreview(generated);
+      // Persist immediately so reloading or returning to the booth keeps the theme
+      await handleSave(updatedDraft);
+      setSaveMessage(`Theme "${generated.name}" generated and applied to the entire app.`);
+    } catch (err) {
+      setThemeError(
+        err instanceof Error
+          ? err.message
+          : 'Could not generate a theme right now. Please try again.'
+      );
+    } finally {
+      setGeneratingTheme(false);
+    }
+  };
+
+  const handleResetThemeOnly = async () => {
+    if (!draft) return;
+    const updatedDraft = {...draft, theme: {...DEFAULT_THEME}};
+    setDraft(updatedDraft);
+    setThemePrompt(DEFAULT_THEME.prompt);
+    onThemePreview(DEFAULT_THEME);
+    setThemeError('');
+    await handleSave(updatedDraft);
+  };
+
+  const handleResetAll = async () => {
+    setSaving(true);
+    setSaveError('');
+    setSaveMessage('');
+    try {
+      const reset = await resetAdminSettings();
+      setDraft(reset);
+      setThemePrompt(reset.theme.prompt);
+      onSettingsUpdated(reset);
+      onThemePreview(reset.theme);
+      setConfirmReset(false);
+      setSaveMessage('All settings and theme restored to defaults.');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not reset settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    try {
+      await deleteAdminSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not delete session.');
+    }
+  };
+
+  if (loading && !draft) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[var(--theme-canvas)]">
+        <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
+      </div>
+    );
+  }
+
+  const tabs: {id: AdminTab; label: string}[] = [
+    {id: 'theme', label: 'Theme Maker'},
+    {id: 'event', label: 'Event & Title'},
+    {id: 'controls', label: 'Timer & Layouts'},
+    {id: 'instructions', label: 'Instructions'},
+    {id: 'sessions', label: `Sessions (${sessions.length})`},
+  ];
+
+  const activeTheme = draft?.theme || DEFAULT_THEME;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
+      {/* Top Bar */}
+      <header className="shrink-0 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3 md:px-10">
+          <div className="flex min-w-0 items-center gap-6">
+            <span className="font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
+              {draft?.brandName || "Sammy's"}
+            </span>
+            <nav className="hidden items-center gap-4 text-sm font-medium lg:flex">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`whitespace-nowrap shrink-0 border-b-2 py-1 transition-colors tabular-nums ${
+                    activeTab === tab.id
+                      ? 'border-[var(--theme-accent)] text-[var(--theme-ink)]'
+                      : 'border-transparent text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          <button
+            type="button"
+            onClick={onGoToBooth}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-1.5 text-xs font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Open Booth</span>
+          </button>
+        </div>
+
+        {/* Tablet/mobile tab bar */}
+        <div className="flex gap-1.5 overflow-x-auto border-t border-[var(--theme-hairline)] px-4 py-2 lg:hidden">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+                activeTab === tab.id
+                  ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                  : 'text-[var(--theme-ink-muted)] hover:bg-[var(--theme-surface-alt)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* Main single-screen workspace */}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-6 py-4 md:min-h-0 md:px-10">
+        {saveError && (
+          <p
+            role="alert"
+            className="shrink-0 rounded-lg border border-red-400/40 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-700"
+          >
+            {saveError}
+          </p>
+        )}
+
+        {saveMessage && (
+          <p
+            role="status"
+            className="shrink-0 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-4 py-2 text-xs font-medium text-emerald-700"
+          >
+            {saveMessage}
+          </p>
+        )}
+
+        {/* TAB 1: AI THEME MAKER */}
+        {activeTab === 'theme' && draft && (
+          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
+            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:min-h-0 lg:col-span-7">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--theme-ink)]">
+                      AI Theme Maker
+                    </h1>
+                    <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
+                      Describe your event vibe and generate a cohesive color palette and typography for the entire app.
+                    </p>
+                  </div>
+                  <Palette className="h-6 w-6 shrink-0 text-[var(--theme-accent)]" />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="theme-prompt-input"
+                    className="block text-xs font-semibold text-[var(--theme-ink)]"
+                  >
+                    Theme prompt
+                  </label>
+                  <div className="mt-1.5 flex flex-col gap-2.5 sm:flex-row">
+                    <textarea
+                      id="theme-prompt-input"
+                      rows={2}
+                      maxLength={280}
+                      value={themePrompt}
+                      onChange={(e) => {
+                        setThemePrompt(e.target.value);
+                        setThemeError('');
+                      }}
+                      placeholder="e.g., Midnight Gold New Year's Eve Gala with dark velvet tones"
+                      className="flex-1 resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3.5 py-2.5 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateTheme()}
+                      disabled={generatingTheme}
+                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap shrink-0 sm:self-stretch"
+                    >
+                      {generatingTheme ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>Generating...</span>
+                        </>
+                      ) : (
+                        <span>Generate Theme</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-medium text-[var(--theme-ink-muted)]">
+                    Quick ideas
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {THEME_PRESET_PROMPTS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={generatingTheme}
+                        onClick={() => void handleGenerateTheme(preset)}
+                        className="rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-50"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {themeError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-red-400/40 bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-700"
+                  >
+                    {themeError}
+                  </p>
+                )}
+              </div>
+
+              {/* Active palette summary */}
+              <div className="border-t border-[var(--theme-hairline)] pt-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <p className="font-display text-lg font-semibold text-[var(--theme-ink)]">
+                      Active: {activeTheme.name}
+                    </p>
+                    <p className="text-xs text-[var(--theme-ink-muted)]">
+                      {activeTheme.description} · Display font: {activeTheme.fontDisplay}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleResetThemeOnly()}
+                    disabled={saving || generatingTheme}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Default Theme</span>
+                  </button>
+                </div>
+
+                <div className="mt-3 grid grid-cols-5 gap-2.5">
+                  {[
+                    {label: 'Canvas', hex: activeTheme.canvas},
+                    {label: 'Surface', hex: activeTheme.surface},
+                    {label: 'Text', hex: activeTheme.ink},
+                    {label: 'Muted', hex: activeTheme.inkMuted},
+                    {label: 'Accent', hex: activeTheme.accent},
+                  ].map((swatch) => (
+                    <div key={swatch.label} className="flex items-center gap-2">
+                      <span
+                        className="h-6 w-6 shrink-0 rounded border border-black/15"
+                        style={{backgroundColor: swatch.hex}}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] font-semibold text-[var(--theme-ink)]">
+                          {swatch.label}
+                        </p>
+                        <p className="truncate font-mono text-[10px] text-[var(--theme-ink-muted)]">
+                          {swatch.hex}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Right: Live preview of theme on booth UI + strip */}
+            <aside className="flex flex-col items-center justify-center gap-3 overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-5 md:min-h-0 lg:col-span-5">
+              <p className="shrink-0 text-xs font-medium text-[var(--theme-ink-muted)]">
+                Live preview on photo strip
+              </p>
+              <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+                <PhotoStripPreview
+                  layoutId={draft.enabledLayouts[0] || 'strip-4'}
+                  borderColorId={activeTheme.defaultBorderColor}
+                  images={[
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                  ]}
+                  eventTitle={draft.eventTitle}
+                  footerText={draft.layoutFooterText}
+                />
+              </div>
+              <div className="shrink-0 text-center">
+                <span className="inline-flex rounded-lg bg-[var(--theme-accent)] px-5 py-2 text-xs font-semibold text-[var(--theme-accent-text)]">
+                  Sample START Button
+                </span>
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {/* TAB 2: EVENT & TITLE */}
+        {activeTab === 'event' && draft && (
+          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
+            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6 lg:col-span-7">
+              <div className="space-y-3.5">
+                <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                  Booth Name &amp; Event Title
+                </h1>
+                <div>
+                  <label
+                    htmlFor="brand-name-input"
+                    className="block text-sm font-medium text-[var(--theme-ink)]"
+                  >
+                    Booth name (top corner across all pages)
+                  </label>
+                  <input
+                    id="brand-name-input"
+                    type="text"
+                    maxLength={48}
+                    value={draft.brandName}
+                    onChange={(e) => {
+                      setDraft({...draft, brandName: e.target.value});
+                      setSaveMessage('');
+                    }}
+                    placeholder="Sammy's"
+                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="event-title-input"
+                    className="block text-sm font-medium text-[var(--theme-ink)]"
+                  >
+                    Event title (welcome page &amp; final strip)
+                  </label>
+                  <input
+                    id="event-title-input"
+                    type="text"
+                    maxLength={80}
+                    value={draft.eventTitle}
+                    onChange={(e) => {
+                      setDraft({...draft, eventTitle: e.target.value});
+                      setSaveMessage('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="footer-text-input"
+                    className="block text-sm font-medium text-[var(--theme-ink)]"
+                  >
+                    Subtitle below event title on finished layout
+                  </label>
+                  <input
+                    id="footer-text-input"
+                    type="text"
+                    maxLength={120}
+                    value={draft.layoutFooterText}
+                    onChange={(e) => {
+                      setDraft({...draft, layoutFooterText: e.target.value});
+                      setSaveMessage('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="welcome-message-input"
+                    className="block text-sm font-medium text-[var(--theme-ink)]"
+                  >
+                    Welcome page message
+                  </label>
+                  <textarea
+                    id="welcome-message-input"
+                    rows={2}
+                    maxLength={400}
+                    value={draft.welcomeMessage}
+                    onChange={(e) => {
+                      setDraft({...draft, welcomeMessage: e.target.value});
+                      setSaveMessage('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-[var(--theme-ink-muted)]">
+                Updates apply immediately to the live preview and to all future sessions once saved.
+              </p>
+            </section>
+
+            <aside className="flex flex-col items-center justify-center overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-5 md:min-h-0 lg:col-span-5">
+              <p className="mb-3 shrink-0 text-xs font-medium text-[var(--theme-ink-muted)]">
+                Live event title preview
+              </p>
+              <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+                <PhotoStripPreview
+                  layoutId={draft.enabledLayouts[0] || 'strip-4'}
+                  borderColorId={activeTheme.defaultBorderColor}
+                  images={[
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                    SAMPLE_PREVIEW_IMAGE,
+                  ]}
+                  eventTitle={draft.eventTitle}
+                  footerText={draft.layoutFooterText}
+                />
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {/* TAB 3: TIMER & LAYOUTS */}
+        {activeTab === 'controls' && draft && (
+          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-2">
+            <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">
+              <div className="flex items-baseline justify-between gap-4">
+                <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                  Countdown Timer
+                </h1>
+                <span className="font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
+                  {draft.countdownSeconds}s
+                </span>
+              </div>
+              <p className="text-sm text-[var(--theme-ink-muted)]">
+                Duration before each of the 9 pictures is captured. Default is 5 seconds.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-2">
+                {[3, 4, 5, 7, 10].map((sec) => {
+                  const active = draft.countdownSeconds === sec;
+                  return (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => {
+                        setDraft({...draft, countdownSeconds: sec});
+                        setSaveMessage('');
+                      }}
+                      className={`min-h-[46px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
+                        active
+                          ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                          : 'border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="range"
+                min={2}
+                max={15}
+                step={1}
+                aria-label="Countdown duration in seconds"
+                value={draft.countdownSeconds}
+                onChange={(e) => {
+                  setDraft({...draft, countdownSeconds: Number(e.target.value)});
+                  setSaveMessage('');
+                }}
+                className="mt-2 w-full accent-[var(--theme-accent)]"
+              />
+            </section>
+
+            <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                  Available Photo Layouts
+                </h2>
+                <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
+                  Enable or disable layouts guests can pick. At least one layout stays active.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {LAYOUTS.map((layout) => {
+                  const enabled = draft.enabledLayouts.includes(layout.id);
+                  const locked = enabled && draft.enabledLayouts.length === 1;
+                  return (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      onClick={() => toggleLayout(layout.id)}
+                      disabled={locked}
+                      aria-pressed={enabled}
+                      className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3.5 text-left transition-colors ${
+                        enabled
+                          ? 'border-[var(--theme-ink)] bg-[var(--theme-canvas)]'
+                          : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] opacity-60 hover:opacity-100'
+                      } disabled:cursor-not-allowed`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-[var(--theme-ink)]">
+                          {layout.name}
+                        </p>
+                        <p className="text-xs text-[var(--theme-ink-muted)]">
+                          {layout.description}
+                        </p>
+                      </div>
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border ${
+                          enabled
+                            ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                            : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] text-transparent'
+                        }`}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* TAB 4: WELCOME INSTRUCTIONS */}
+        {activeTab === 'instructions' && draft && (
+          <section className="flex flex-1 flex-col justify-between gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:min-h-0">
+            <div className="shrink-0">
+              <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                Welcome Page Instructions
+              </h1>
+              <p className="text-xs text-[var(--theme-ink-muted)]">
+                Customize all 5 steps shown on the photo booth start screen.
+              </p>
+            </div>
+            <div className="grid flex-1 gap-3 md:min-h-0 md:grid-rows-5">
+              {draft.instructions.map((step, idx) => (
+                <div
+                  key={step.number}
+                  className="grid items-center gap-3 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 sm:grid-cols-12"
+                >
+                  <span className="font-mono text-xs font-semibold text-[var(--theme-accent)] tabular-nums sm:col-span-1">
+                    0{step.number}
+                  </span>
+                  <input
+                    type="text"
+                    value={step.title}
+                    aria-label={`Step ${step.number} title`}
+                    onChange={(e) => updateInstruction(idx, 'title', e.target.value)}
+                    className="rounded border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none sm:col-span-4"
+                  />
+                  <input
+                    type="text"
+                    value={step.description}
+                    aria-label={`Step ${step.number} description`}
+                    onChange={(e) => updateInstruction(idx, 'description', e.target.value)}
+                    className="rounded border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm text-[var(--theme-ink-muted)] focus:border-[var(--theme-ink)] focus:outline-none sm:col-span-7"
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: SESSIONS */}
+        {activeTab === 'sessions' && (
+          <section className="flex flex-1 flex-col gap-4 overflow-y-auto md:min-h-0">
+            <div className="shrink-0">
+              <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
+                Captured Sessions
+              </h1>
+              <p className="text-sm text-[var(--theme-ink-muted)]">
+                Recent guest sessions stored on the server with photos, final strips, and countdown video clips.
+              </p>
+            </div>
+
+            {loadingSessions ? (
+              <div className="flex justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-[var(--theme-accent)]" />
+              </div>
+            ) : sessions.length === 0 ? (
+              <div className="rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-10 text-center">
+                <p className="text-sm text-[var(--theme-ink-muted)]">
+                  No photo booth sessions have been captured yet.
+                </p>
+              </div>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex flex-col overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)]"
+                  >
+                    <div className="flex h-36 items-center justify-center bg-[var(--theme-surface-alt)] p-3">
+                      {s.finalPhoto?.url ? (
+                        <img
+                          src={s.finalPhoto.url}
+                          alt={`Session ${s.id}`}
+                          className="max-h-full w-auto rounded shadow"
+                        />
+                      ) : s.photos[0]?.url ? (
+                        <img
+                          src={s.photos[0].url}
+                          alt={`Session ${s.id}`}
+                          className="max-h-full w-auto rounded"
+                        />
+                      ) : (
+                        <span className="text-xs text-[var(--theme-ink-muted)]">No preview</span>
+                      )}
+                    </div>
+                    <div className="flex flex-1 flex-col justify-between gap-2 p-3.5">
+                      <div>
+                        <p className="font-mono text-[11px] font-medium text-[var(--theme-ink-muted)]">
+                          {s.id}
+                        </p>
+                        <p className="truncate text-sm font-semibold text-[var(--theme-ink)]">
+                          {s.eventTitle}
+                        </p>
+                        <p className="text-xs text-[var(--theme-ink-muted)] tabular-nums">
+                          {s.photos.length} photos · {s.videos.length} clips
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-[var(--theme-hairline)] pt-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenSession(s.id)}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-ink)] hover:text-[var(--theme-accent)]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Open Downloads</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSession(s.id)}
+                          aria-label={`Delete session ${s.id}`}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:underline"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* Docked Save / Reset action bar */}
+      {activeTab !== 'sessions' && draft && (
+        <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3 md:px-10">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4">
+            {!confirmReset ? (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                disabled={saving || generatingTheme}
+                className="inline-flex min-h-[40px] items-center gap-2 text-xs font-semibold text-[var(--theme-ink-muted)] transition-colors hover:text-[var(--theme-ink)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset All to Defaults</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-red-700">
+                  Restore defaults?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetAll()}
+                  disabled={saving}
+                  className="rounded-lg bg-[var(--theme-ink)] px-3 py-1.5 text-xs font-semibold text-[var(--theme-surface)]"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="rounded-lg border border-[var(--theme-hairline)] px-3 py-1.5 text-xs font-medium text-[var(--theme-ink-muted)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving || generatingTheme}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-7 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap"
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              <span>Save Changes</span>
+            </button>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}

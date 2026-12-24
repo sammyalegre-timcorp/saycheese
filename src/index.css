@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+:root {
+  --theme-canvas: #f7f6f2;
+  --theme-surface: #ffffff;
+  --theme-surface-alt: #efede6;
+  --theme-ink: #111110;
+  --theme-ink-muted: #5c5a52;
+  --theme-hairline: #e2dfd7;
+  --theme-accent: #d92d45;
+  --theme-accent-hover: #b82035;
+  --theme-accent-text: #ffffff;
+  --theme-darkroom: #0b0b0c;
+  --theme-font-display: "Fraunces", Georgia, serif;
+}
+
+@theme {
+  --font-display: var(--theme-font-display);
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-canvas: var(--theme-canvas);
+  --color-surface: var(--theme-surface);
+  --color-surface-alt: var(--theme-surface-alt);
+  --color-ink: var(--theme-ink);
+  --color-ink-muted: var(--theme-ink-muted);
+  --color-hairline: var(--theme-hairline);
+  --color-shutter: var(--theme-accent);
+  --color-shutter-hover: var(--theme-accent-hover);
+  --color-accent-text: var(--theme-accent-text);
+  --color-darkroom: var(--theme-darkroom);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--theme-canvas);
+    color: var(--theme-ink);
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--theme-font-display);
+  }
+}
+
+@keyframes countdown-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.38);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0.25;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes shutter-flash {
+  0% {
+    opacity: 0.96;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes rec-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.animate-countdown-pop {
+  animation: countdown-pop 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-shutter-flash {
+  animation: shutter-flash 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-rec-blink {
+  animation: rec-blink 1.1s ease-in-out infinite;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 100vw;
+    height: 100vh;
+    padding: 0.25in;
+    box-sizing: border-box;
+    page-break-after: avoid;
+  }
+
+  .print-only-sheet img {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+}

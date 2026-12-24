@@ -1,0 +1,186 @@
+import {
+  getBorderColorById,
+  getFilterById,
+  getLayoutById,
+  type BorderColorId,
+  type FilterId,
+  type LayoutId,
+} from '../shared/types.ts';
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Failed to load image for strip rendering'));
+    img.src = src;
+  });
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  const imgRatio = img.width / img.height;
+  const boxRatio = w / h;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.width;
+  let sh = img.height;
+
+  if (imgRatio > boxRatio) {
+    sw = img.height * boxRatio;
+    sx = (img.width - sw) / 2;
+  } else {
+    sh = img.width / boxRatio;
+    sy = (img.height - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+export interface RenderStripOptions {
+  layoutId: LayoutId;
+  filterId: FilterId;
+  borderColorId: BorderColorId;
+  imageSources: string[];
+  eventTitle: string;
+  footerText: string;
+  fontDisplay?: string;
+}
+
+export async function renderFinalStrip(
+  options: RenderStripOptions
+): Promise<{blob: Blob; dataUrl: string}> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Proceed with fallback fonts
+    }
+  }
+
+  const layout = getLayoutById(options.layoutId);
+  const filter = getFilterById(options.filterId);
+  const border = getBorderColorById(options.borderColorId);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = layout.canvasWidth;
+  canvas.height = layout.canvasHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context');
+  }
+
+  // Outer strip background (chosen border color)
+  ctx.fillStyle = border.hex;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle inner edge frame for pure white borders
+  if (border.id === 'white') {
+    ctx.strokeStyle = '#E5E2DA';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+  }
+
+  const padX = layout.cols === 1 ? 64 : 60;
+  const padTop = 64;
+  const gap = layout.cols === 1 ? 34 : 30;
+  const footerHeight = layout.cols === 1 ? 240 : 210;
+
+  const gridWidth = canvas.width - padX * 2;
+  const gridHeight = canvas.height - padTop - footerHeight;
+
+  const cellW = (gridWidth - gap * (layout.cols - 1)) / layout.cols;
+  const cellH = (gridHeight - gap * (layout.rows - 1)) / layout.rows;
+
+  const loadedImages = await Promise.all(
+    options.imageSources.slice(0, layout.photoCount).map((src) => loadImage(src))
+  );
+
+  for (let i = 0; i < layout.photoCount; i++) {
+    const col = i % layout.cols;
+    const row = Math.floor(i / layout.cols);
+    const x = padX + col * (cellW + gap);
+    const y = padTop + row * (cellH + gap);
+
+    ctx.save();
+    drawRoundedRect(ctx, x, y, cellW, cellH, 10);
+    ctx.clip();
+
+    const img = loadedImages[i];
+    if (img) {
+      ctx.filter = filter.cssFilter;
+      drawCoverImage(ctx, img, x, y, cellW, cellH);
+      ctx.filter = 'none';
+    } else {
+      ctx.fillStyle = '#2A2926';
+      ctx.fillRect(x, y, cellW, cellH);
+    }
+    ctx.restore();
+  }
+
+  // Event title & footer text centered in the lower mat
+  const centerX = canvas.width / 2;
+  const titleY = canvas.height - footerHeight + (layout.cols === 1 ? 105 : 94);
+
+  // Subtle divider line above title
+  ctx.strokeStyle = border.subTextColor;
+  ctx.globalAlpha = 0.35;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(centerX - 64, canvas.height - footerHeight + 36);
+  ctx.lineTo(centerX + 64, canvas.height - footerHeight + 36);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Event Title
+  const titleFontSize = layout.cols === 1 ? 58 : 64;
+  const fontFamily = options.fontDisplay || 'Fraunces';
+  ctx.fillStyle = border.textColor;
+  ctx.font = `600 ${titleFontSize}px "${fontFamily}", Georgia, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const maxTextWidth = canvas.width - padX * 2;
+  const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
+  ctx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
+
+  // Footer caption
+  const trimmedFooter = options.footerText.trim();
+  if (trimmedFooter) {
+    ctx.fillStyle = border.subTextColor;
+    ctx.font = `500 ${layout.cols === 1 ? 26 : 28}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.fillText(trimmedFooter, centerX, titleY + 62, maxTextWidth);
+  }
+
+  const dataUrl = canvas.toDataURL('image/png');
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Could not export final PNG blob'))),
+      'image/png'
+    );
+  });
+
+  return {blob, dataUrl};
+}
