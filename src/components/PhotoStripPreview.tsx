@@ -2,6 +2,7 @@ import {
   getBorderColorById,
   getFilterById,
   getLayoutById,
+  getStripMetrics,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -20,8 +21,8 @@ interface PhotoStripPreviewProps {
 
 /**
  * Renders an exact aspect-ratio preview of the final printable photo strip.
- * Scales smoothly to fit inside any flex/grid container without overflowing
- * or overlapping sibling labels.
+ * Uses the exact same strip metrics (4:5 grid cells + generous lower mat)
+ * as the exported PNG and moving video strip.
  */
 export function PhotoStripPreview({
   layoutId,
@@ -36,9 +37,19 @@ export function PhotoStripPreview({
   const layout = getLayoutById(layoutId);
   const filter = getFilterById(filterId);
   const border = getBorderColorById(borderColorId);
+  const metrics = getStripMetrics(layout.id);
 
-  const isSingleCol = layout.cols === 1;
   const aspectRatio = `${layout.canvasWidth} / ${layout.canvasHeight}`;
+  const padXPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
+  const padTopPct = `${(metrics.padTop / layout.canvasWidth) * 100}%`;
+  const gridHeightPct = `${
+    ((layout.canvasHeight - metrics.padTop - metrics.footerHeight) / layout.canvasHeight) * 100
+  }%`;
+  const footerHeightPct = `${(metrics.footerHeight / layout.canvasHeight) * 100}%`;
+  const colGapPct = `${(metrics.gap / (layout.canvasWidth - metrics.padX * 2)) * 100}%`;
+  const rowGapPct = `${
+    (metrics.gap / (layout.canvasHeight - metrics.padTop - metrics.footerHeight)) * 100
+  }%`;
 
   return (
     <div
@@ -47,7 +58,9 @@ export function PhotoStripPreview({
         aspectRatio,
         width: 'auto',
         backgroundColor: border.hex,
-        padding: compact ? '5% 6% 4%' : isSingleCol ? '4.5% 5.5% 4%' : '4% 4% 3.5%',
+        paddingLeft: padXPct,
+        paddingRight: padXPct,
+        paddingTop: padTopPct,
         border:
           border.id === 'white'
             ? '1px solid var(--theme-hairline)'
@@ -55,13 +68,15 @@ export function PhotoStripPreview({
         borderRadius: compact ? '4px' : '6px',
       }}
     >
-      {/* Photo cell grid fills remaining proportional height */}
+      {/* Photo cell grid fills exact proportional height (4:5 on 2x2 & 2x3) */}
       <div
-        className="grid min-h-0 flex-1"
+        className="grid min-h-0 w-full shrink-0"
         style={{
+          height: gridHeightPct,
           gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
-          gap: compact ? '4px' : '8px',
+          columnGap: colGapPct,
+          rowGap: rowGapPct,
         }}
       >
         {Array.from({length: layout.photoCount}).map((_, slotIdx) => {
@@ -115,18 +130,22 @@ export function PhotoStripPreview({
         })}
       </div>
 
-      {/* Bottom mat caption */}
+      {/* Generous bottom mat caption matching rendered PNG & video */}
       <div
-        className={`flex shrink-0 flex-col items-center justify-center text-center ${
-          compact ? 'mt-1.5 pt-1' : 'mt-2.5 pt-2'
-        }`}
+        className="flex min-h-0 flex-1 flex-col items-center justify-center text-center"
         style={{
-          borderTop: `1px solid color-mix(in srgb, ${border.subTextColor} 35%, transparent)`,
+          minHeight: footerHeightPct,
+          paddingTop: compact ? '2%' : '4%',
+          paddingBottom: compact ? '2%' : '5%',
         }}
       >
+        <div
+          className={compact ? 'mb-1 h-[1px] w-4 opacity-35' : 'mb-2 h-[1px] w-8 opacity-35'}
+          style={{backgroundColor: border.subTextColor}}
+        />
         <p
           className={`w-full truncate font-display font-semibold leading-tight tracking-tight ${
-            compact ? 'text-[8px]' : 'text-[14px]'
+            compact ? 'text-[7px]' : layout.cols === 1 ? 'text-[13px]' : 'text-[15px]'
           }`}
           style={{color: border.textColor}}
         >
@@ -134,7 +153,7 @@ export function PhotoStripPreview({
         </p>
         {!compact && footerText && (
           <p
-            className="mt-0.5 w-full truncate text-[9px] font-medium tracking-wide"
+            className="mt-1 w-full truncate text-[9px] font-medium tracking-wide"
             style={{color: border.subTextColor}}
           >
             {footerText}

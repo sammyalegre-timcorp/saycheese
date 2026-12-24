@@ -2,6 +2,7 @@ import {
   getBorderColorById,
   getFilterById,
   getLayoutById,
+  getStripMetrics,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -413,15 +414,16 @@ export async function renderVideoStrip(
     throw new Error('Could not initialize 2D canvas for video strip.');
   }
 
-  const padX = (layout.cols === 1 ? 64 : 60) * scale;
-  const padTop = 64 * scale;
-  const gap = (layout.cols === 1 ? 34 : 30) * scale;
-  const footerHeight = (layout.cols === 1 ? 240 : 210) * scale;
+  const metrics = getStripMetrics(layout.id);
+  const padX = metrics.padX * scale;
+  const padTop = metrics.padTop * scale;
+  const gap = metrics.gap * scale;
+  const footerHeight = metrics.footerHeight * scale;
   const gridWidth = width - padX * 2;
   const gridHeight = height - padTop - footerHeight;
   const cellW = (gridWidth - gap * (layout.cols - 1)) / layout.cols;
   const cellH = (gridHeight - gap * (layout.rows - 1)) / layout.rows;
-  const cornerRadius = 10 * scale;
+  const cornerRadius = metrics.cornerRadius * scale;
 
   // Pre-render the static mat, divider line, event title, and footer once
   const bgCanvas = document.createElement('canvas');
@@ -439,20 +441,21 @@ export async function renderVideoStrip(
     }
 
     const centerX = width / 2;
-    const titleY = height - footerHeight + (layout.cols === 1 ? 105 : 94) * scale;
+    const footerTopY = height - footerHeight;
+    const titleY = footerTopY + metrics.titleOffsetY * scale;
     const maxTextWidth = width - padX * 2;
 
     bgCtx.strokeStyle = border.subTextColor;
     bgCtx.globalAlpha = 0.35;
     bgCtx.lineWidth = Math.max(1, 2 * scale);
     bgCtx.beginPath();
-    bgCtx.moveTo(centerX - 64 * scale, height - footerHeight + 36 * scale);
-    bgCtx.lineTo(centerX + 64 * scale, height - footerHeight + 36 * scale);
+    bgCtx.moveTo(centerX - 72 * scale, footerTopY + metrics.dividerOffsetY * scale);
+    bgCtx.lineTo(centerX + 72 * scale, footerTopY + metrics.dividerOffsetY * scale);
     bgCtx.stroke();
     bgCtx.globalAlpha = 1;
 
     const fontFamily = options.fontDisplay || 'Fraunces';
-    const titleFontSize = Math.round((layout.cols === 1 ? 58 : 64) * scale);
+    const titleFontSize = Math.round(metrics.titleFontSize * scale);
     bgCtx.fillStyle = border.textColor;
     bgCtx.font = `600 ${titleFontSize}px "${fontFamily}", Georgia, serif`;
     bgCtx.textAlign = 'center';
@@ -462,10 +465,10 @@ export async function renderVideoStrip(
 
     const trimmedFooter = options.footerText.trim();
     if (trimmedFooter) {
-      const subFontSize = Math.round((layout.cols === 1 ? 26 : 28) * scale);
+      const subFontSize = Math.round(metrics.subtitleFontSize * scale);
       bgCtx.fillStyle = border.subTextColor;
       bgCtx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-      bgCtx.fillText(trimmedFooter, centerX, titleY + 62 * scale, maxTextWidth);
+      bgCtx.fillText(trimmedFooter, centerX, titleY + metrics.subtitleGapY * scale, maxTextWidth);
     }
   }
 

@@ -5,14 +5,16 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Minus,
   Palette,
+  Plus,
   QrCode,
   RotateCcw,
   Save,
   Trash2,
   X,
 } from 'lucide-react';
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   deleteAdminSession,
   fetchAdminSessions,
@@ -419,6 +421,11 @@ export function AdminPage({
   const [qrModalDataUrl, setQrModalDataUrl] = useState('');
   const [qrCopied, setQrCopied] = useState(false);
 
+  const onThemePreviewRef = useRef(onThemePreview);
+  useEffect(() => {
+    onThemePreviewRef.current = onThemePreview;
+  }, [onThemePreview]);
+
   const loadAdminData = useCallback(async () => {
     setLoading(true);
     setLoadingSessions(true);
@@ -450,7 +457,7 @@ export function AdminPage({
       setThemePrompt(settingsData.theme?.prompt || '');
       setSessions(merged);
       if (settingsData.theme) {
-        onThemePreview(settingsData.theme);
+        onThemePreviewRef.current(settingsData.theme);
       }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to load admin data.');
@@ -458,7 +465,7 @@ export function AdminPage({
       setLoading(false);
       setLoadingSessions(false);
     }
-  }, [onThemePreview]);
+  }, []);
 
   useEffect(() => {
     void loadAdminData();
@@ -1009,18 +1016,50 @@ export function AdminPage({
         {activeTab === 'controls' && draft && (
           <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-2">
             <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">
-              <div className="flex items-baseline justify-between gap-4">
+              <div className="flex items-center justify-between gap-4">
                 <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
                   Countdown Timer
                 </h1>
-                <span className="font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
-                  {draft.countdownSeconds}s
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease countdown seconds"
+                    disabled={draft.countdownSeconds <= 2}
+                    onClick={() => {
+                      setDraft({
+                        ...draft,
+                        countdownSeconds: Math.max(2, draft.countdownSeconds - 1),
+                      });
+                      setSaveMessage('');
+                    }}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
+                  >
+                    <Minus className="h-4 w-4" />
+                  </button>
+                  <span className="min-w-[3rem] text-center font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
+                    {draft.countdownSeconds}s
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase countdown seconds"
+                    disabled={draft.countdownSeconds >= 15}
+                    onClick={() => {
+                      setDraft({
+                        ...draft,
+                        countdownSeconds: Math.min(15, draft.countdownSeconds + 1),
+                      });
+                      setSaveMessage('');
+                    }}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
               <p className="text-sm text-[var(--theme-ink-muted)]">
-                Duration before each of the 9 pictures is captured. Default is 5 seconds.
+                Duration before each of the 9 pictures is captured (2–15 seconds). Default is 5 seconds.
               </p>
-              <div className="flex flex-wrap gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-1">
                 {[3, 4, 5, 7, 10].map((sec) => {
                   const active = draft.countdownSeconds === sec;
                   return (
@@ -1031,7 +1070,7 @@ export function AdminPage({
                         setDraft({...draft, countdownSeconds: sec});
                         setSaveMessage('');
                       }}
-                      className={`min-h-[46px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
+                      className={`min-h-[44px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
                         active
                           ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
                           : 'border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
@@ -1042,19 +1081,24 @@ export function AdminPage({
                   );
                 })}
               </div>
-              <input
-                type="range"
-                min={2}
-                max={15}
-                step={1}
-                aria-label="Countdown duration in seconds"
-                value={draft.countdownSeconds}
-                onChange={(e) => {
-                  setDraft({...draft, countdownSeconds: Number(e.target.value)});
-                  setSaveMessage('');
-                }}
-                className="mt-2 w-full accent-[var(--theme-accent)]"
-              />
+              <div className="flex items-center gap-3 pt-1">
+                <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">2s</span>
+                <input
+                  type="range"
+                  min={2}
+                  max={15}
+                  step={1}
+                  aria-label="Countdown duration in seconds"
+                  value={draft.countdownSeconds}
+                  onChange={(e) => {
+                    const nextVal = Math.min(15, Math.max(2, Number(e.target.value) || 5));
+                    setDraft({...draft, countdownSeconds: nextVal});
+                    setSaveMessage('');
+                  }}
+                  className="h-2 flex-1 cursor-pointer accent-[var(--theme-accent)]"
+                />
+                <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">15s</span>
+              </div>
             </section>
 
             <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6">

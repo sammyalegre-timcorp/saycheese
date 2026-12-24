@@ -2,6 +2,7 @@ import {
   getBorderColorById,
   getFilterById,
   getLayoutById,
+  getStripMetrics,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -106,10 +107,8 @@ export async function renderFinalStrip(
     ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
   }
 
-  const padX = layout.cols === 1 ? 64 : 60;
-  const padTop = 64;
-  const gap = layout.cols === 1 ? 34 : 30;
-  const footerHeight = layout.cols === 1 ? 240 : 210;
+  const metrics = getStripMetrics(layout.id);
+  const {padX, padTop, gap, footerHeight, cornerRadius} = metrics;
 
   const gridWidth = canvas.width - padX * 2;
   const gridHeight = canvas.height - padTop - footerHeight;
@@ -128,7 +127,7 @@ export async function renderFinalStrip(
     const y = padTop + row * (cellH + gap);
 
     ctx.save();
-    drawRoundedRect(ctx, x, y, cellW, cellH, 10);
+    drawRoundedRect(ctx, x, y, cellW, cellH, cornerRadius);
     ctx.clip();
 
     const img = loadedImages[i];
@@ -143,25 +142,25 @@ export async function renderFinalStrip(
     ctx.restore();
   }
 
-  // Event title & footer text centered in the lower mat
+  // Event title & footer text centered comfortably inside the generous lower mat
   const centerX = canvas.width / 2;
-  const titleY = canvas.height - footerHeight + (layout.cols === 1 ? 105 : 94);
+  const footerTopY = canvas.height - footerHeight;
+  const titleY = footerTopY + metrics.titleOffsetY;
 
   // Subtle divider line above title
   ctx.strokeStyle = border.subTextColor;
   ctx.globalAlpha = 0.35;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(centerX - 64, canvas.height - footerHeight + 36);
-  ctx.lineTo(centerX + 64, canvas.height - footerHeight + 36);
+  ctx.moveTo(centerX - 72, footerTopY + metrics.dividerOffsetY);
+  ctx.lineTo(centerX + 72, footerTopY + metrics.dividerOffsetY);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
   // Event Title
-  const titleFontSize = layout.cols === 1 ? 58 : 64;
   const fontFamily = options.fontDisplay || 'Fraunces';
   ctx.fillStyle = border.textColor;
-  ctx.font = `600 ${titleFontSize}px "${fontFamily}", Georgia, serif`;
+  ctx.font = `600 ${metrics.titleFontSize}px "${fontFamily}", Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const maxTextWidth = canvas.width - padX * 2;
@@ -172,8 +171,8 @@ export async function renderFinalStrip(
   const trimmedFooter = options.footerText.trim();
   if (trimmedFooter) {
     ctx.fillStyle = border.subTextColor;
-    ctx.font = `500 ${layout.cols === 1 ? 26 : 28}px "Plus Jakarta Sans", system-ui, sans-serif`;
-    ctx.fillText(trimmedFooter, centerX, titleY + 62, maxTextWidth);
+    ctx.font = `500 ${metrics.subtitleFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.fillText(trimmedFooter, centerX, titleY + metrics.subtitleGapY, maxTextWidth);
   }
 
   const dataUrl = canvas.toDataURL('image/png');

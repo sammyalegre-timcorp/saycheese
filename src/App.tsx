@@ -690,6 +690,30 @@ export default function App() {
     startVideoRenderFor,
   ]);
 
+  const handleThemePreview = useCallback((theme: BoothTheme) => {
+    setPreviewTheme(theme);
+    applyThemeToDocument(theme);
+  }, []);
+
+  const handleAdminSettingsUpdated = useCallback((updated: BoothSettings) => {
+    setSettings(updated);
+    setPreviewTheme(null);
+  }, []);
+
+  const handleAdminGoToBooth = useCallback(() => {
+    setPreviewTheme(null);
+    void refreshSettings();
+    navigate('/');
+  }, [navigate, refreshSettings]);
+
+  const handleAdminOpenSession = useCallback(
+    (sessionId: string) => {
+      setPreviewTheme(null);
+      navigate(`/session/${sessionId}`);
+    },
+    [navigate]
+  );
+
   const activeTheme = previewTheme || settings.theme || DEFAULT_THEME;
 
   const renderWithBackdrop = (content: React.ReactNode, muted = false) => (
@@ -702,23 +726,10 @@ export default function App() {
   if (route.kind === 'admin') {
     return renderWithBackdrop(
       <AdminPage
-        onSettingsUpdated={(updated) => {
-          setSettings(updated);
-          setPreviewTheme(null);
-        }}
-        onThemePreview={(theme) => {
-          setPreviewTheme(theme);
-          applyThemeToDocument(theme);
-        }}
-        onGoToBooth={() => {
-          setPreviewTheme(null);
-          void refreshSettings();
-          navigate('/');
-        }}
-        onOpenSession={(sessionId) => {
-          setPreviewTheme(null);
-          navigate(`/session/${sessionId}`);
-        }}
+        onSettingsUpdated={handleAdminSettingsUpdated}
+        onThemePreview={handleThemePreview}
+        onGoToBooth={handleAdminGoToBooth}
+        onOpenSession={handleAdminOpenSession}
       />
     );
   }

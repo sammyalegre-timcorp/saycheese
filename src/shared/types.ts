@@ -236,7 +236,7 @@ export const LAYOUTS: LayoutDefinition[] = [
     cols: 1,
     rows: 3,
     canvasWidth: 900,
-    canvasHeight: 2250,
+    canvasHeight: 2350,
   },
   {
     id: 'strip-4',
@@ -246,29 +246,100 @@ export const LAYOUTS: LayoutDefinition[] = [
     cols: 1,
     rows: 4,
     canvasWidth: 900,
-    canvasHeight: 2800,
+    canvasHeight: 2890,
   },
   {
     id: 'grid-4',
     name: '4-Photo Grid',
-    description: '4 photos in a 2×2 grid',
+    description: '4 photos in a 2×2 grid (4:5)',
     photoCount: 4,
     cols: 2,
     rows: 2,
-    canvasWidth: 1600,
-    canvasHeight: 1560,
+    canvasWidth: 1460,
+    canvasHeight: 2070,
   },
   {
     id: 'grid-6',
     name: '6-Layer Layout',
-    description: '6 photos in a 2×3 grid',
+    description: '6 photos in a 2×3 grid (4:5)',
     photoCount: 6,
     cols: 2,
     rows: 3,
-    canvasWidth: 1500,
-    canvasHeight: 2040,
+    canvasWidth: 1380,
+    canvasHeight: 2790,
   },
 ];
+
+export interface StripMetrics {
+  padX: number;
+  padTop: number;
+  gap: number;
+  footerHeight: number;
+  cornerRadius: number;
+  dividerOffsetY: number;
+  titleOffsetY: number;
+  subtitleGapY: number;
+  titleFontSize: number;
+  subtitleFontSize: number;
+}
+
+export function getStripMetrics(layoutId: LayoutId): StripMetrics {
+  switch (layoutId) {
+    case 'grid-4':
+      return {
+        padX: 70,
+        padTop: 70,
+        gap: 40,
+        footerHeight: 360,
+        cornerRadius: 12,
+        dividerOffsetY: 72,
+        titleOffsetY: 170,
+        subtitleGapY: 74,
+        titleFontSize: 70,
+        subtitleFontSize: 30,
+      };
+    case 'grid-6':
+      return {
+        padX: 70,
+        padTop: 70,
+        gap: 40,
+        footerHeight: 390,
+        cornerRadius: 12,
+        dividerOffsetY: 78,
+        titleOffsetY: 184,
+        subtitleGapY: 78,
+        titleFontSize: 72,
+        subtitleFontSize: 31,
+      };
+    case 'strip-3':
+      return {
+        padX: 64,
+        padTop: 64,
+        gap: 34,
+        footerHeight: 360,
+        cornerRadius: 10,
+        dividerOffsetY: 72,
+        titleOffsetY: 170,
+        subtitleGapY: 68,
+        titleFontSize: 60,
+        subtitleFontSize: 27,
+      };
+    case 'strip-4':
+    default:
+      return {
+        padX: 64,
+        padTop: 64,
+        gap: 34,
+        footerHeight: 360,
+        cornerRadius: 10,
+        dividerOffsetY: 72,
+        titleOffsetY: 170,
+        subtitleGapY: 68,
+        titleFontSize: 60,
+        subtitleFontSize: 27,
+      };
+  }
+}
 
 export const FILTERS: FilterDefinition[] = [
   {

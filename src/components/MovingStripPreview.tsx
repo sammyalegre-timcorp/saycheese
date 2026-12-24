@@ -3,6 +3,7 @@ import {
   getBorderColorById,
   getFilterById,
   getLayoutById,
+  getStripMetrics,
   type BorderColorId,
   type FilterId,
   type LayoutId,
@@ -38,6 +39,7 @@ export function MovingStripPreview({
   const layout = getLayoutById(layoutId);
   const filter = getFilterById(filterId);
   const border = getBorderColorById(borderColorId);
+  const metrics = getStripMetrics(layout.id);
 
   const [showShotFreeze, setShowShotFreeze] = useState(false);
   const [flashTick, setFlashTick] = useState(0);
@@ -78,8 +80,16 @@ export function MovingStripPreview({
   }, [slots]);
 
   const isVertical = layout.cols === 1;
-  const paddingPct = isVertical ? '7%' : '4%';
-  const footerPadPct = isVertical ? '4.5%' : '3%';
+  const padXPct = `${(metrics.padX / layout.canvasWidth) * 100}%`;
+  const padTopPct = `${(metrics.padTop / layout.canvasWidth) * 100}%`;
+  const gridHeightPct = `${
+    ((layout.canvasHeight - metrics.padTop - metrics.footerHeight) / layout.canvasHeight) * 100
+  }%`;
+  const footerHeightPct = `${(metrics.footerHeight / layout.canvasHeight) * 100}%`;
+  const colGapPct = `${(metrics.gap / (layout.canvasWidth - metrics.padX * 2)) * 100}%`;
+  const rowGapPct = `${
+    (metrics.gap / (layout.canvasHeight - metrics.padTop - metrics.footerHeight)) * 100
+  }%`;
 
   return (
     <div
@@ -88,18 +98,19 @@ export function MovingStripPreview({
         aspectRatio: `${layout.canvasWidth} / ${layout.canvasHeight}`,
         backgroundColor: border.hex,
         border: border.id === 'white' ? '1px solid #E2DFD7' : 'none',
-        paddingLeft: paddingPct,
-        paddingRight: paddingPct,
-        paddingTop: paddingPct,
-        paddingBottom: footerPadPct,
+        paddingLeft: padXPct,
+        paddingRight: padXPct,
+        paddingTop: padTopPct,
       }}
     >
       <div
-        className="grid min-h-0 flex-1"
+        className="grid min-h-0 w-full shrink-0"
         style={{
+          height: gridHeightPct,
           gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
-          gap: isVertical ? '2.5%' : '3%',
+          columnGap: colGapPct,
+          rowGap: rowGapPct,
         }}
       >
         {Array.from({length: layout.photoCount}).map((_, i) => {
@@ -147,11 +158,15 @@ export function MovingStripPreview({
       </div>
 
       <div
-        className="flex shrink-0 flex-col items-center justify-center text-center"
-        style={{paddingTop: isVertical ? '7%' : '4%'}}
+        className="flex min-h-0 flex-1 flex-col items-center justify-center text-center"
+        style={{
+          minHeight: footerHeightPct,
+          paddingTop: '4%',
+          paddingBottom: '5%',
+        }}
       >
         <div
-          className="mb-1 h-[1px] w-7 opacity-35"
+          className="mb-1.5 h-[1px] w-7 opacity-35"
           style={{backgroundColor: border.subTextColor}}
         />
         <p
@@ -165,7 +180,7 @@ export function MovingStripPreview({
         </p>
         {footerText.trim() && (
           <p
-            className="mt-0.5 w-full truncate font-sans font-medium"
+            className="mt-1 w-full truncate font-sans font-medium"
             style={{
               color: border.subTextColor,
               fontSize: isVertical ? 'clamp(0.38rem, 0.55vw, 0.52rem)' : 'clamp(0.5rem, 0.72vw, 0.65rem)',
