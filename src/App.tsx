@@ -11,6 +11,7 @@ import {LayoutSelectPage} from './components/LayoutSelectPage.tsx';
 import {OutputPage} from './components/OutputPage.tsx';
 import {SelectPhotosPage} from './components/SelectPhotosPage.tsx';
 import {SessionDownloadPage} from './components/SessionDownloadPage.tsx';
+import {ThemeBackdrop} from './components/ThemeBackdrop.tsx';
 import {WelcomePage} from './components/WelcomePage.tsx';
 import {
   createBoothSession,
@@ -26,11 +27,15 @@ import {
   saveSessionToFirestore,
 } from './lib/firebaseSessions.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
-import {renderVideoStrip} from './lib/videoStripRenderer.ts';
+import {
+  renderVideoStrip,
+  type RenderedVideoStrip,
+} from './lib/videoStripRenderer.ts';
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
   getLayoutById,
+  resolveThemeStyle,
   type BoothSession,
   type BoothSettings,
   type BoothTheme,
@@ -68,6 +73,10 @@ function getFontStack(font: BoothTheme['fontDisplay']): string {
       return '"Bricolage Grotesque", system-ui, sans-serif';
     case 'DM Sans':
       return '"DM Sans", system-ui, sans-serif';
+    case 'Fredoka':
+      return '"Fredoka", system-ui, sans-serif';
+    case 'Silkscreen':
+      return '"Silkscreen", ui-monospace, monospace';
     case 'Fraunces':
     default:
       return '"Fraunces", Georgia, serif';
@@ -87,6 +96,7 @@ export function applyThemeToDocument(theme: BoothTheme): void {
   root.setProperty('--theme-accent-text', theme.accentText);
   root.setProperty('--theme-darkroom', theme.darkroomBg);
   root.setProperty('--theme-font-display', getFontStack(theme.fontDisplay));
+  document.documentElement.dataset.themeStyle = resolveThemeStyle(theme);
 }
 
 export default function App() {
@@ -94,6 +104,7 @@ export default function App() {
     parseRoute(window.location.pathname)
   );
   const [settings, setSettings] = useState<BoothSettings>(DEFAULT_SETTINGS);
+  const [previewTheme, setPreviewTheme] = useState<BoothTheme | null>(null);
 
   const [step, setStep] = useState<BoothStep>('welcome');
   const [selectedLayout, setSelectedLayout] = useState<LayoutId | null>(null);
@@ -117,6 +128,12 @@ export default function App() {
   const sessionPromiseRef = useRef<Promise<BoothSession> | null>(null);
   const activeShotsRef = useRef<CapturedShot[]>([]);
   const finalVideoUrlRef = useRef<string>('');
+  const videoPreRenderRef = useRef<{
+    key: string;
+    controller: AbortController;
+    promise: Promise<RenderedVideoStrip>;
+    result: RenderedVideoStrip | null;
+  } | null>(null);
 
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
@@ -131,8 +148,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    applyThemeToDocument(settings.theme || DEFAULT_THEME);
-  }, [settings.theme]);
+    applyThemeToDocument(previewTheme || settings.theme || DEFAULT_THEME);
+  }, [previewTheme, settings.theme]);
 
   useEffect(() => {
     const brand = (settings.brandName || "Sammy's").trim();
@@ -160,7 +177,15 @@ export default function App() {
     activeShotsRef.current = [];
   }, []);
 
+  const cancelVideoPreRender = useCallback(() => {
+    if (videoPreRenderRef.current) {
+      videoPreRenderRef.current.controller.abort();
+      videoPreRenderRef.current = null;
+    }
+  }, []);
+
   const resetToWelcome = useCallback(() => {
+    cancelVideoPreRender();
     cleanupShots();
     if (finalVideoUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(finalVideoUrlRef.current);
@@ -182,7 +207,174 @@ export default function App() {
     setUploadingCount(0);
     setStep('welcome');
     void refreshSettings();
-  }, [cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
+  }, [cancelVideoPreRender, cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
+
+  const buildVideoCacheKey = useCallback(
+    (layoutId: LayoutId, fId: FilterId, bId: BorderColorId, indices: number[]) =>
+      [
+        layoutId,
+        fId,
+        bId,
+        indices.join(','),
+        settings.eventTitle.trim(),
+        settings.layoutFooterText.trim(),
+        settings.theme?.fontDisplay || 'Fraunces',
+      ].join('|'),
+    [settings.eventTitle, settings.layoutFooterText, settings.theme?.fontDisplay]
+  );
+
+  const startVideoRenderFor = useCallback(
+    (layoutId: LayoutId, fId: FilterId, bId: BorderColorId, indices: number[]) => {
+      const key = buildVideoCacheKey(layoutId, fId, bId, indices);
+      const existing = videoPreRenderRef.current;
+      if (existing && existing.key === key && !existing.controller.signal.aborted) {
+        return existing;
+      }
+      cancelVideoPreRender();
+
+      const controller = new AbortController();
+      const chosenSlots = indices.map((idx) => {
+        const shot = shots.find((s) => s.index === idx);
+        return {
+          photoUrl: shot?.photoUrl,
+          videoBlob: shot?.videoBlob || null,
+          durationMs: shot?.videoDurationMs,
+        };
+      });
+
+      const entry: {
+        key: string;
+        controller: AbortController;
+        promise: Promise<RenderedVideoStrip>;
+        result: RenderedVideoStrip | null;
+      } = {
+        key,
+        controller,
+        result: null,
+        promise: renderVideoStrip({
+          layoutId,
+          filterId: fId,
+          borderColorId: bId,
+          slots: chosenSlots,
+          eventTitle: settings.eventTitle,
+          footerText: settings.layoutFooterText,
+          fontDisplay: settings.theme?.fontDisplay || 'Fraunces',
+          signal: controller.signal,
+        }),
+      };
+
+      entry.promise = entry.promise.then((rendered) => {
+        if (!controller.signal.aborted) {
+          entry.result = rendered;
+        }
+        return rendered;
+      });
+
+      // Avoid unhandled rejection warning if user changes filter before Finish & Save
+      entry.promise.catch(() => {});
+      videoPreRenderRef.current = entry;
+      return entry;
+    },
+    [
+      buildVideoCacheKey,
+      cancelVideoPreRender,
+      settings.eventTitle,
+      settings.layoutFooterText,
+      settings.theme?.fontDisplay,
+      shots,
+    ]
+  );
+
+  // Pre-render the moving video strip silently while the guest previews options on Edit Photos
+  useEffect(() => {
+    if (step !== 'edit' || selectedIndices.length === 0) {
+      return;
+    }
+    const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+    const timer = window.setTimeout(() => {
+      startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [
+    step,
+    selectedLayout,
+    settings.enabledLayouts,
+    filterId,
+    borderColorId,
+    selectedIndices,
+    startVideoRenderFor,
+  ]);
+
+  const attachRenderedVideo = useCallback(
+    (targetSessionId: string, rendered: RenderedVideoStrip) => {
+      const localUrl = URL.createObjectURL(rendered.blob);
+      if (finalVideoUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(finalVideoUrlRef.current);
+      }
+      finalVideoUrlRef.current = localUrl;
+      const filename = `final-video.${rendered.extension}`;
+      setFinalVideoUrl(localUrl);
+      setFinalVideoFilename(filename);
+      setVideoEncodeError('');
+      // Unlock Download Video IMMEDIATELY — do not make the guest wait for background uploads
+      setIsEncodingVideo(false);
+
+      setSession((prev) => {
+        if (!prev || prev.id !== targetSessionId) return prev;
+        return {
+          ...prev,
+          finalVideo: {
+            filename,
+            mimeType: rendered.mimeType,
+            size: rendered.blob.size,
+            durationMs: rendered.durationMs,
+            url: prev.finalVideo?.url || localUrl,
+            downloadUrl: prev.finalVideo?.downloadUrl || localUrl,
+          },
+        };
+      });
+
+      // Upload moving video strip to server + Firestore silently in the background for QR sharing
+      void (async () => {
+        const [uploadRes] = await Promise.all([
+          uploadSessionMedia({
+            sessionId: targetSessionId,
+            kind: 'final-video',
+            blob: rendered.blob,
+            filename,
+            durationMs: rendered.durationMs,
+          }).catch(() => null),
+          saveSessionAssetToFirestore({
+            sessionId: targetSessionId,
+            kind: 'final-video',
+            filename,
+            blob: rendered.blob,
+            durationMs: rendered.durationMs,
+          }).catch((err) => {
+            console.warn('Could not save moving strip video to Firestore:', err);
+          }),
+        ]);
+
+        if (uploadRes) {
+          setSession((prev) => {
+            if (!prev || prev.id !== targetSessionId) return prev;
+            return {
+              ...prev,
+              finalVideo: {
+                filename,
+                mimeType: rendered.mimeType,
+                size: rendered.blob.size,
+                durationMs: rendered.durationMs,
+                url: uploadRes.url || localUrl,
+                downloadUrl: uploadRes.downloadUrl || localUrl,
+              },
+            };
+          });
+        }
+      })();
+    },
+    []
+  );
 
   // Upload captured shots to local server / IndexedDB for backup (only chosen strips are shared for download)
   const uploadShotAssets = useCallback(
@@ -313,6 +505,9 @@ export default function App() {
     setExportError('');
 
     try {
+      // Kick off / reuse the moving video strip render immediately in parallel with the photo strip
+      const videoEntry = startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
+
       const imageSources = selectedIndices
         .map((idx) => shots.find((s) => s.index === idx)?.photoUrl)
         .filter((url): url is string => Boolean(url));
@@ -395,7 +590,29 @@ export default function App() {
       finalVideoUrlRef.current = '';
       setFinalVideoUrl('');
       setVideoEncodeError('');
-      setIsEncodingVideo(true);
+
+      // If pre-render already completed during Edit Photos, attach it instantaneously alongside the photo!
+      if (videoEntry.result) {
+        attachRenderedVideo(finalized.id, videoEntry.result);
+      } else {
+        setIsEncodingVideo(true);
+        void videoEntry.promise
+          .then((rendered) => {
+            attachRenderedVideo(finalized.id, rendered);
+          })
+          .catch((err) => {
+            if (err instanceof Error && err.name === 'AbortError') {
+              return;
+            }
+            setVideoEncodeError(
+              err instanceof Error
+                ? err.message
+                : 'Could not create moving video strip.'
+            );
+            setIsEncodingVideo(false);
+          });
+      }
+
       setStep('output');
 
       // Persist finalized session record & compressed final photo strip to Firestore for cross-device QR downloads
@@ -417,80 +634,6 @@ export default function App() {
           console.warn('Could not save session to Firestore:', err);
         }
       })();
-
-      // Encode the downloadable moving video photo strip from the CHOSEN shots only
-      const chosenSlots = selectedIndices.map((idx) => {
-        const shot = shots.find((s) => s.index === idx);
-        return {
-          photoUrl: shot?.photoUrl,
-          videoBlob: shot?.videoBlob || null,
-          durationMs: shot?.videoDurationMs,
-        };
-      });
-
-      void (async () => {
-        try {
-          const rendered = await renderVideoStrip({
-            layoutId,
-            filterId,
-            borderColorId,
-            slots: chosenSlots,
-            eventTitle: settings.eventTitle,
-            footerText: settings.layoutFooterText,
-            fontDisplay: settings.theme?.fontDisplay || 'Fraunces',
-          });
-
-          const localUrl = URL.createObjectURL(rendered.blob);
-          if (finalVideoUrlRef.current.startsWith('blob:')) {
-            URL.revokeObjectURL(finalVideoUrlRef.current);
-          }
-          finalVideoUrlRef.current = localUrl;
-          const filename = `final-video.${rendered.extension}`;
-          setFinalVideoUrl(localUrl);
-          setFinalVideoFilename(filename);
-
-          const uploadRes = await uploadSessionMedia({
-            sessionId: finalized.id,
-            kind: 'final-video',
-            blob: rendered.blob,
-            filename,
-            durationMs: rendered.durationMs,
-          }).catch(() => null);
-
-          await saveSessionAssetToFirestore({
-            sessionId: finalized.id,
-            kind: 'final-video',
-            filename,
-            blob: rendered.blob,
-            durationMs: rendered.durationMs,
-          }).catch((err) => {
-            console.warn('Could not save moving strip video to Firestore:', err);
-          });
-
-          setSession((prev) => {
-            if (!prev || prev.id !== finalized.id) return prev;
-            return {
-              ...prev,
-              finalVideo: {
-                filename,
-                mimeType: rendered.mimeType,
-                size: rendered.blob.size,
-                durationMs: rendered.durationMs,
-                url: uploadRes?.url || localUrl,
-                downloadUrl: uploadRes?.downloadUrl || localUrl,
-              },
-            };
-          });
-        } catch (err) {
-          setVideoEncodeError(
-            err instanceof Error
-              ? err.message
-              : 'Could not create moving video strip.'
-          );
-        } finally {
-          setIsEncodingVideo(false);
-        }
-      })();
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -501,6 +644,7 @@ export default function App() {
       setIsExporting(false);
     }
   }, [
+    attachRenderedVideo,
     borderColorId,
     filterId,
     selectedIndices,
@@ -510,28 +654,81 @@ export default function App() {
     settings.layoutFooterText,
     settings.theme?.fontDisplay,
     shots,
+    startVideoRenderFor,
     uploadShotAssets,
   ]);
 
+  const handleRetryVideoEncode = useCallback(() => {
+    if (!session) return;
+    const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+    cancelVideoPreRender();
+    setVideoEncodeError('');
+    setIsEncodingVideo(true);
+    const entry = startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
+    void entry.promise
+      .then((rendered) => {
+        attachRenderedVideo(session.id, rendered);
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setVideoEncodeError(
+          err instanceof Error
+            ? err.message
+            : 'Could not create moving video strip.'
+        );
+        setIsEncodingVideo(false);
+      });
+  }, [
+    attachRenderedVideo,
+    borderColorId,
+    cancelVideoPreRender,
+    filterId,
+    selectedIndices,
+    selectedLayout,
+    session,
+    settings.enabledLayouts,
+    startVideoRenderFor,
+  ]);
+
+  const activeTheme = previewTheme || settings.theme || DEFAULT_THEME;
+
+  const renderWithBackdrop = (content: React.ReactNode, muted = false) => (
+    <>
+      <ThemeBackdrop theme={activeTheme} muted={muted} />
+      <div className="theme-stage">{content}</div>
+    </>
+  );
+
   if (route.kind === 'admin') {
-    return (
+    return renderWithBackdrop(
       <AdminPage
-        onSettingsUpdated={(updated) => setSettings(updated)}
-        onThemePreview={(theme) => applyThemeToDocument(theme)}
+        onSettingsUpdated={(updated) => {
+          setSettings(updated);
+          setPreviewTheme(null);
+        }}
+        onThemePreview={(theme) => {
+          setPreviewTheme(theme);
+          applyThemeToDocument(theme);
+        }}
         onGoToBooth={() => {
+          setPreviewTheme(null);
           void refreshSettings();
           navigate('/');
         }}
-        onOpenSession={(sessionId) => navigate(`/session/${sessionId}`)}
+        onOpenSession={(sessionId) => {
+          setPreviewTheme(null);
+          navigate(`/session/${sessionId}`);
+        }}
       />
     );
   }
 
   if (route.kind === 'session') {
-    return (
+    return renderWithBackdrop(
       <SessionDownloadPage
         sessionId={route.sessionId}
         brandName={settings.brandName || "Sammy's"}
+        theme={activeTheme}
         onGoHome={() => {
           void refreshSettings();
           navigate('/');
@@ -544,7 +741,7 @@ export default function App() {
     selectedLayout || settings.enabledLayouts[0] || 'strip-4';
 
   if (step === 'welcome') {
-    return (
+    return renderWithBackdrop(
       <WelcomePage
         settings={settings}
         onStart={() => {
@@ -556,7 +753,7 @@ export default function App() {
   }
 
   if (step === 'layout') {
-    return (
+    return renderWithBackdrop(
       <LayoutSelectPage
         settings={settings}
         selectedLayout={selectedLayout}
@@ -582,7 +779,7 @@ export default function App() {
   }
 
   if (step === 'select') {
-    return (
+    return renderWithBackdrop(
       <SelectPhotosPage
         settings={settings}
         layoutId={activeLayout}
@@ -598,7 +795,7 @@ export default function App() {
   }
 
   if (step === 'edit') {
-    return (
+    return renderWithBackdrop(
       <EditPhotosPage
         settings={settings}
         layoutId={activeLayout}
@@ -616,29 +813,33 @@ export default function App() {
     );
   }
 
-  return session ? (
-    <OutputPage
-      session={session}
-      brandName={settings.brandName || "Sammy's"}
-      layoutId={activeLayout}
-      filterId={filterId}
-      borderColorId={borderColorId}
-      eventTitle={settings.eventTitle}
-      footerText={settings.layoutFooterText}
-      finalImageDataUrl={finalImageDataUrl}
-      finalVideoUrl={finalVideoUrl}
-      finalVideoFilename={finalVideoFilename}
-      isEncodingVideo={isEncodingVideo}
-      videoEncodeError={videoEncodeError}
-      shots={shots}
-      selectedIndices={selectedIndices}
-      onStartNew={resetToWelcome}
-      onOpenDownloadPage={(sessionId) => navigate(`/session/${sessionId}`)}
-    />
-  ) : (
-    <WelcomePage
-      settings={settings}
-      onStart={() => setStep('layout')}
-    />
+  return renderWithBackdrop(
+    session ? (
+      <OutputPage
+        session={session}
+        brandName={settings.brandName || "Sammy's"}
+        theme={activeTheme}
+        layoutId={activeLayout}
+        filterId={filterId}
+        borderColorId={borderColorId}
+        eventTitle={settings.eventTitle}
+        footerText={settings.layoutFooterText}
+        finalImageDataUrl={finalImageDataUrl}
+        finalVideoUrl={finalVideoUrl}
+        finalVideoFilename={finalVideoFilename}
+        isEncodingVideo={isEncodingVideo}
+        videoEncodeError={videoEncodeError}
+        shots={shots}
+        selectedIndices={selectedIndices}
+        onStartNew={resetToWelcome}
+        onOpenDownloadPage={(sessionId) => navigate(`/session/${sessionId}`)}
+        onRetryVideo={handleRetryVideoEncode}
+      />
+    ) : (
+      <WelcomePage
+        settings={settings}
+        onStart={() => setStep('layout')}
+      />
+    )
   );
 }

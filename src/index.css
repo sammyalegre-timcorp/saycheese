@@ -45,6 +45,311 @@
   }
 }
 
+/* =====================================================================
+   Theme-specific overall look & feel transformations
+   (driven by document.documentElement.dataset.themeStyle)
+   ===================================================================== */
+
+/* Make sure root page containers always sit above the animated backdrop */
+.theme-stage {
+  position: relative;
+  z-index: 1;
+  background-color: transparent !important;
+}
+
+/* 1. Christmas: warm snowy glow + subtle holly highlights + festive dots */
+:root[data-theme-style="christmas"] body {
+  background-image:
+    radial-gradient(circle at 12% 14%, color-mix(in srgb, #b91c2e 9%, transparent) 0%, transparent 38%),
+    radial-gradient(circle at 88% 82%, color-mix(in srgb, #1f5b42 10%, transparent) 0%, transparent 40%),
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.45) 0%, transparent 65%);
+}
+:root[data-theme-style="christmas"] main section,
+:root[data-theme-style="christmas"] main ol > li,
+:root[data-theme-style="christmas"] main aside {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.85) inset,
+    0 10px 26px -18px rgba(185, 28, 46, 0.35);
+}
+
+/* 2. Pixel Arcade: sharp 0px corners, chunky offset shadows, CRT scanlines */
+:root[data-theme-style="pixel"] body {
+  background-image:
+    linear-gradient(rgba(57, 211, 83, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(57, 211, 83, 0.05) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+:root[data-theme-style="pixel"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.09) 0px,
+    rgba(0, 0, 0, 0.09) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  opacity: 0.45;
+}
+:root[data-theme-style="pixel"] main section,
+:root[data-theme-style="pixel"] main aside,
+:root[data-theme-style="pixel"] main ol > li,
+:root[data-theme-style="pixel"] main textarea,
+:root[data-theme-style="pixel"] main input,
+:root[data-theme-style="pixel"] main select,
+:root[data-theme-style="pixel"] main button:not(.rounded-full) {
+  border-radius: 0px !important;
+}
+:root[data-theme-style="pixel"] main ol > li,
+:root[data-theme-style="pixel"] main section.rounded-xl,
+:root[data-theme-style="pixel"] main aside.rounded-xl {
+  border-width: 2px !important;
+  box-shadow: 4px 4px 0px rgba(0, 0, 0, 0.45) !important;
+}
+:root[data-theme-style="pixel"] main button[class*="bg-[var(--theme-accent)]"] {
+  border: 2px solid var(--theme-ink) !important;
+  box-shadow: 4px 4px 0px var(--theme-ink) !important;
+  transition: transform 80ms steps(2), box-shadow 80ms steps(2) !important;
+}
+:root[data-theme-style="pixel"] main button[class*="bg-[var(--theme-accent)]"]:active {
+  transform: translate(3px, 3px) !important;
+  box-shadow: 1px 1px 0px var(--theme-ink) !important;
+}
+:root[data-theme-style="pixel"] .font-display {
+  letter-spacing: 0.02em;
+}
+
+/* 3. Cutesy Pastel: extra bubbly rounded cards, soft rosy glow, dotted canvas */
+:root[data-theme-style="cutesy"] body {
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--theme-accent) 11%, transparent) 1.5px, transparent 1.5px),
+    radial-gradient(circle at 82% 16%, color-mix(in srgb, #f48fb1 16%, transparent) 0%, transparent 40%),
+    radial-gradient(circle at 16% 84%, color-mix(in srgb, #fcd34d 12%, transparent) 0%, transparent 38%);
+  background-size: 26px 26px, 100% 100%, 100% 100%;
+}
+:root[data-theme-style="cutesy"] main section.rounded-xl,
+:root[data-theme-style="cutesy"] main aside.rounded-xl,
+:root[data-theme-style="cutesy"] main ol > li {
+  border-radius: 1.25rem !important;
+  border-width: 1.5px !important;
+  box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--theme-accent) 32%, transparent);
+}
+:root[data-theme-style="cutesy"] main button[class*="bg-[var(--theme-accent)]"] {
+  border-radius: 9999px !important;
+  box-shadow: 0 10px 22px -10px color-mix(in srgb, var(--theme-accent) 55%, transparent);
+}
+
+/* 4. Midnight Gala: ambient gold halo + sleek hairline luster */
+:root[data-theme-style="gala"] body {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(212, 168, 67, 0.14) 0%, transparent 48%),
+    radial-gradient(circle at 85% 90%, rgba(212, 168, 67, 0.08) 0%, transparent 36%);
+}
+:root[data-theme-style="gala"] main section.rounded-xl,
+:root[data-theme-style="gala"] main aside.rounded-xl,
+:root[data-theme-style="gala"] main ol > li {
+  box-shadow: 0 14px 32px -20px rgba(212, 168, 67, 0.35);
+}
+
+/* 5. Neon Arcade: glowing magenta/cyan aura + perspective grid */
+:root[data-theme-style="neon"] body {
+  background-image:
+    radial-gradient(circle at 15% 15%, rgba(232, 58, 140, 0.16) 0%, transparent 38%),
+    radial-gradient(circle at 88% 82%, rgba(56, 189, 248, 0.14) 0%, transparent 40%),
+    linear-gradient(rgba(232, 58, 140, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+}
+:root[data-theme-style="neon"] main button[class*="bg-[var(--theme-accent)]"] {
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--theme-accent) 55%, transparent),
+    0 0 38px -10px color-mix(in srgb, var(--theme-accent) 45%, transparent);
+}
+:root[data-theme-style="neon"] main ol > li,
+:root[data-theme-style="neon"] main section.rounded-xl {
+  box-shadow: 0 0 24px -16px color-mix(in srgb, var(--theme-accent) 48%, transparent);
+}
+
+/* 6. Spooky Night: eerie dusk vignette + pumpkin ember button glow */
+:root[data-theme-style="spooky"] body {
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(240, 106, 26, 0.14) 0%, transparent 42%),
+    radial-gradient(circle at 86% 80%, rgba(124, 58, 237, 0.16) 0%, transparent 42%);
+}
+:root[data-theme-style="spooky"] main button[class*="bg-[var(--theme-accent)]"] {
+  box-shadow: 0 0 22px -4px rgba(240, 106, 26, 0.55);
+}
+
+/* 7. Atmospheric radial tints for nature / seasonal palettes */
+:root[data-theme-style="sakura"] body {
+  background-image:
+    radial-gradient(circle at 15% 12%, rgba(216, 90, 130, 0.12) 0%, transparent 42%),
+    radial-gradient(circle at 88% 84%, rgba(244, 143, 177, 0.14) 0%, transparent 42%);
+}
+:root[data-theme-style="autumn"] body {
+  background-image:
+    radial-gradient(circle at 12% 16%, rgba(181, 74, 36, 0.1) 0%, transparent 42%),
+    radial-gradient(circle at 86% 84%, rgba(217, 119, 6, 0.09) 0%, transparent 42%);
+}
+:root[data-theme-style="winter"] body {
+  background-image:
+    radial-gradient(circle at 14% 12%, rgba(39, 110, 176, 0.11) 0%, transparent 42%),
+    radial-gradient(circle at 85% 86%, rgba(147, 197, 253, 0.2) 0%, transparent 45%);
+}
+:root[data-theme-style="coastal"] body {
+  background-image:
+    radial-gradient(circle at 12% 84%, rgba(30, 95, 168, 0.1) 0%, transparent 44%),
+    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.12) 0%, transparent 40%);
+}
+:root[data-theme-style="coral"] body {
+  background-image:
+    radial-gradient(circle at 88% 14%, rgba(217, 83, 56, 0.13) 0%, transparent 44%),
+    radial-gradient(circle at 12% 86%, rgba(251, 146, 60, 0.12) 0%, transparent 42%);
+}
+:root[data-theme-style="sunshine"] body {
+  background-image:
+    radial-gradient(circle at 88% 12%, rgba(201, 138, 0, 0.14) 0%, transparent 44%),
+    radial-gradient(circle at 12% 84%, rgba(250, 204, 21, 0.16) 0%, transparent 44%);
+}
+:root[data-theme-style="botanical"] body,
+:root[data-theme-style="matcha"] body {
+  background-image:
+    radial-gradient(circle at 14% 14%, color-mix(in srgb, var(--theme-accent) 10%, transparent) 0%, transparent 42%),
+    radial-gradient(circle at 86% 86%, color-mix(in srgb, var(--theme-accent) 8%, transparent) 0%, transparent 44%);
+}
+:root[data-theme-style="royal"] body {
+  background-image:
+    radial-gradient(circle at 15% 15%, rgba(104, 56, 168, 0.11) 0%, transparent 42%),
+    radial-gradient(circle at 85% 84%, rgba(167, 139, 250, 0.15) 0%, transparent 44%);
+}
+
+/* =====================================================================
+   Theme ambient animations
+   ===================================================================== */
+
+@keyframes theme-fall {
+  0% {
+    transform: translateY(0) translateX(0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(112vh) translateX(28px) rotate(180deg);
+    opacity: 0;
+  }
+}
+
+@keyframes theme-diagonal {
+  0% {
+    transform: translateY(0) translateX(0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(112vh) translateX(-110px) rotate(240deg);
+    opacity: 0;
+  }
+}
+
+@keyframes theme-float {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-6deg);
+  }
+  50% {
+    transform: translateY(-16px) rotate(6deg);
+  }
+}
+
+@keyframes theme-sway {
+  0%,
+  100% {
+    transform: translateX(0px) translateY(0px) rotate(-8deg);
+  }
+  50% {
+    transform: translateX(12px) translateY(-10px) rotate(8deg);
+  }
+}
+
+@keyframes theme-twinkle {
+  0%,
+  100% {
+    transform: scale(0.86);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+}
+
+@keyframes theme-pixel-bounce {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes theme-neon-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 2px var(--theme-accent));
+    transform: scale(0.95);
+  }
+  50% {
+    filter: drop-shadow(0 0 10px var(--theme-accent));
+    transform: scale(1.1);
+  }
+}
+
+.theme-anim-fall {
+  animation: theme-fall linear infinite;
+}
+
+.theme-anim-diagonal {
+  animation: theme-diagonal linear infinite;
+}
+
+.theme-anim-float {
+  animation: theme-float ease-in-out infinite;
+}
+
+.theme-anim-sway {
+  animation: theme-sway ease-in-out infinite;
+}
+
+.theme-anim-twinkle {
+  animation: theme-twinkle ease-in-out infinite;
+}
+
+.theme-anim-pixel {
+  animation: theme-pixel-bounce steps(3, end) infinite;
+}
+
+.theme-anim-neon {
+  animation: theme-neon-pulse ease-in-out infinite;
+}
+
+/* =====================================================================
+   Booth capture animations
+   ===================================================================== */
+
 @keyframes countdown-pop {
   0% {
     opacity: 0;
@@ -95,11 +400,29 @@
   animation: rec-blink 1.1s ease-in-out infinite;
 }
 
+/* Respect accessibility reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .theme-anim-fall,
+  .theme-anim-diagonal,
+  .theme-anim-float,
+  .theme-anim-sway,
+  .theme-anim-twinkle,
+  .theme-anim-pixel,
+  .theme-anim-neon {
+    animation: none !important;
+  }
+}
+
 @media print {
   body {
     background: #ffffff !important;
+    background-image: none !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+
+  body::after {
+    display: none !important;
   }
 
   .no-print {

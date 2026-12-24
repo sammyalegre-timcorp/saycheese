@@ -8,6 +8,7 @@ import path from 'path';
 import QRCode from 'qrcode';
 import {
   ALLOWED_DISPLAY_FONTS,
+  ALLOWED_THEME_STYLES,
   BORDER_COLORS,
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
@@ -21,6 +22,7 @@ import {
   type LayoutId,
   type SessionMediaFile,
   type ThemeFontDisplay,
+  type ThemeStyleId,
 } from './src/shared/types.ts';
 
 dotenv.config();
@@ -72,6 +74,7 @@ function isInsideDir(targetPath: string, baseDir: string): boolean {
 
 const VALID_HEX = /^#[0-9a-fA-F]{6}$/;
 const VALID_FONT_SET = new Set<string>(ALLOWED_DISPLAY_FONTS);
+const VALID_STYLE_SET = new Set<string>(ALLOWED_THEME_STYLES);
 
 function sanitizeHex(value: unknown, fallback: string): string {
   if (typeof value === 'string' && VALID_HEX.test(value.trim())) {
@@ -92,6 +95,11 @@ function sanitizeTheme(input: unknown, fallback: BoothTheme): BoothTheme {
       ? (obj.defaultBorderColor as BorderColorId)
       : fallback.defaultBorderColor;
 
+  const style =
+    typeof obj.style === 'string' && VALID_STYLE_SET.has(obj.style)
+      ? (obj.style as ThemeStyleId)
+      : undefined;
+
   return {
     id:
       typeof obj.id === 'string' && obj.id.trim().length > 0
@@ -109,6 +117,7 @@ function sanitizeTheme(input: unknown, fallback: BoothTheme): BoothTheme {
       typeof obj.description === 'string' && obj.description.trim().length > 0
         ? obj.description.trim().slice(0, 180)
         : fallback.description,
+    ...(style ? {style} : {}),
     canvas: sanitizeHex(obj.canvas, fallback.canvas),
     surface: sanitizeHex(obj.surface, fallback.surface),
     surfaceAlt: sanitizeHex(obj.surfaceAlt, fallback.surfaceAlt),
@@ -440,8 +449,9 @@ async function startServer() {
           'inkMuted on canvas/surface must be readable (>= 4.5:1), and accentText on accent buttons must have strong contrast (>= 4.5:1). ' +
           'Supports both light and dark themes (if the user asks for midnight, neon, noir, cyberpunk, gala night, etc., use a rich dark canvas with crisp light ink). ' +
           'All colors must be 6-digit hex codes like #1A2B3C. ' +
-          'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans. ' +
-          'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray.',
+          'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans, Fredoka, Silkscreen. ' +
+          'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray. ' +
+          `style picks the app-wide icon and animation motif and must be one of: ${ALLOWED_THEME_STYLES.join(', ')}.`,
         input: `Create a photo booth app theme for this event: "${prompt}"`,
         response_format: {
           type: 'text',
@@ -451,6 +461,11 @@ async function startServer() {
             properties: {
               name: {type: 'string', description: 'Short 2-4 word theme name.'},
               description: {type: 'string', description: 'One concise sentence describing the mood and palette.'},
+              style: {
+                type: 'string',
+                enum: ALLOWED_THEME_STYLES,
+                description: 'Visual style preset controlling animated icons, card shapes, and trim motifs.',
+              },
               canvas: {type: 'string', description: 'Main app background hex color.'},
               surface: {type: 'string', description: 'Card/panel surface hex color.'},
               surfaceAlt: {type: 'string', description: 'Subtle preview well hex color.'},
@@ -463,7 +478,7 @@ async function startServer() {
               darkroomBg: {type: 'string', description: 'Very dark background hex color for the camera capture screen.'},
               fontDisplay: {
                 type: 'string',
-                enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans'],
+                enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen'],
               },
               defaultBorderColor: {
                 type: 'string',

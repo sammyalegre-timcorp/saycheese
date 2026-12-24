@@ -29,12 +29,14 @@ import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {
   DEFAULT_THEME,
   LAYOUTS,
+  resolveThemeStyle,
   type BoothSession,
   type BoothSettings,
   type BoothTheme,
   type LayoutId,
 } from '../shared/types.ts';
 import {PhotoStripPreview} from './PhotoStripPreview.tsx';
+import {getThemeStyleLabel, ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface AdminPageProps {
   onSettingsUpdated: (settings: BoothSettings) => void;
@@ -52,6 +54,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-christmas-red',
     name: 'Christmas Red',
+    style: 'christmas',
     prompt: 'Christmas themed with red as the main color',
     description: 'Snowy cream paired with classic holly red and evergreen ink.',
     canvas: '#FBF6F4',
@@ -68,8 +71,47 @@ const READY_MADE_THEMES: BoothTheme[] = [
     defaultBorderColor: 'red',
   },
   {
+    id: 'preset-pixel-arcade',
+    name: 'Pixel Arcade',
+    style: 'pixel',
+    prompt: 'Retro 8-bit pixel game arcade theme',
+    description: 'Crisp retro CRT indigo with pixel display typography and electric lime.',
+    canvas: '#121329',
+    surface: '#1A1C3A',
+    surfaceAlt: '#24274E',
+    ink: '#F4F7FF',
+    inkMuted: '#B8C1EC',
+    hairline: '#343A6E',
+    accent: '#39D353',
+    accentHover: '#2BB643',
+    accentText: '#0A160D',
+    darkroomBg: '#090A17',
+    fontDisplay: 'Silkscreen',
+    defaultBorderColor: 'black',
+  },
+  {
+    id: 'preset-cutesy-pastel',
+    name: 'Cutesy Pastel',
+    style: 'cutesy',
+    prompt: 'Cutesy pastel kawaii celebration theme',
+    description: 'Sweet strawberry milk cream with playful rounded type and berry pink.',
+    canvas: '#FFF5F8',
+    surface: '#FFFFFF',
+    surfaceAlt: '#FCE6EE',
+    ink: '#472135',
+    inkMuted: '#82506A',
+    hairline: '#F3CFD9',
+    accent: '#F05D95',
+    accentHover: '#D9447D',
+    accentText: '#FFFFFF',
+    darkroomBg: '#1D0F17',
+    fontDisplay: 'Fredoka',
+    defaultBorderColor: 'pink',
+  },
+  {
     id: 'preset-midnight-gold',
     name: 'Midnight Gold',
+    style: 'gala',
     prompt: 'Midnight gold New Year’s Eve gala',
     description: 'Deep tuxedo obsidian lit by warm champagne gold.',
     canvas: '#0F1014',
@@ -88,6 +130,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-sage-wedding',
     name: 'Sage Wedding',
+    style: 'botanical',
     prompt: 'Sage garden outdoor wedding',
     description: 'Soft linen ivory with botanical sage accents.',
     canvas: '#F6F7F3',
@@ -106,6 +149,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-neon-arcade',
     name: 'Neon Arcade',
+    style: 'neon',
     prompt: 'Retro 80s neon arcade birthday',
     description: 'Electric twilight slate powered by arcade magenta.',
     canvas: '#120E24',
@@ -124,6 +168,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-blush-rose',
     name: 'Blush Rose',
+    style: 'cutesy',
     prompt: 'Blush pink rose celebration',
     description: 'Silky rosewater canvas with romantic berry accents.',
     canvas: '#FCF4F7',
@@ -142,6 +187,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-coastal-blue',
     name: 'Coastal Blue',
+    style: 'coastal',
     prompt: 'Warm coastal sunset brunch',
     description: 'Sunlit sea-glass cream with crisp coastal navy.',
     canvas: '#F4F8FB',
@@ -160,6 +206,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-autumn-harvest',
     name: 'Autumn Harvest',
+    style: 'autumn',
     prompt: 'Cozy autumn harvest festival',
     description: 'Toasted parchment warmed by spiced terracotta.',
     canvas: '#FAF4EC',
@@ -178,6 +225,7 @@ const READY_MADE_THEMES: BoothTheme[] = [
   {
     id: 'preset-monochrome',
     name: 'Monochrome',
+    style: 'monochrome',
     prompt: 'Minimalist black and white fashion show',
     description: 'Stark gallery white with razor-sharp charcoal contrast.',
     canvas: '#F5F5F5',
@@ -192,6 +240,158 @@ const READY_MADE_THEMES: BoothTheme[] = [
     darkroomBg: '#080808',
     fontDisplay: 'DM Sans',
     defaultBorderColor: 'black',
+  },
+  {
+    id: 'preset-spooky-halloween',
+    name: 'Spooky Night',
+    style: 'spooky',
+    prompt: 'Spooky Halloween party with pumpkin orange',
+    description: 'Charcoal plum dusk lit up by carved pumpkin orange.',
+    canvas: '#15101C',
+    surface: '#20182A',
+    surfaceAlt: '#2C2239',
+    ink: '#FAF3E8',
+    inkMuted: '#C9BACF',
+    hairline: '#3E3150',
+    accent: '#F06A1A',
+    accentHover: '#CF540C',
+    accentText: '#FFFFFF',
+    darkroomBg: '#0A070E',
+    fontDisplay: 'Bricolage Grotesque',
+    defaultBorderColor: 'black',
+  },
+  {
+    id: 'preset-royal-lavender',
+    name: 'Royal Lavender',
+    style: 'royal',
+    prompt: 'Royal lavender prom night theme',
+    description: 'Airy lilac mist accented by deep plum and violet.',
+    canvas: '#F7F4FB',
+    surface: '#FFFFFF',
+    surfaceAlt: '#ECE5F5',
+    ink: '#281A3D',
+    inkMuted: '#5E4B78',
+    hairline: '#DDD2EC',
+    accent: '#6838A8',
+    accentHover: '#532A8A',
+    accentText: '#FFFFFF',
+    darkroomBg: '#120C1C',
+    fontDisplay: 'Outfit',
+    defaultBorderColor: 'purple',
+  },
+  {
+    id: 'preset-golden-sunshine',
+    name: 'Golden Sunshine',
+    style: 'sunshine',
+    prompt: 'Cheerful yellow sunshine birthday theme',
+    description: 'Warm buttercream paper brightened by honey amber.',
+    canvas: '#FDF9EE',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F4ECCF',
+    ink: '#2B220A',
+    inkMuted: '#66562C',
+    hairline: '#E6D9B3',
+    accent: '#C98A00',
+    accentHover: '#A67200',
+    accentText: '#FFFFFF',
+    darkroomBg: '#171207',
+    fontDisplay: 'Fredoka',
+    defaultBorderColor: 'yellow',
+  },
+  {
+    id: 'preset-emerald-forest',
+    name: 'Emerald Forest',
+    style: 'botanical',
+    prompt: 'Lush emerald forest botanical theme',
+    description: 'Mint-tinted linen paired with deep forest emerald.',
+    canvas: '#F3F8F5',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E2EEE7',
+    ink: '#122B20',
+    inkMuted: '#436355',
+    hairline: '#CBE0D4',
+    accent: '#18704B',
+    accentHover: '#11573A',
+    accentText: '#FFFFFF',
+    darkroomBg: '#09140F',
+    fontDisplay: 'Outfit',
+    defaultBorderColor: 'green',
+  },
+  {
+    id: 'preset-matcha-cafe',
+    name: 'Matcha Cafe',
+    style: 'matcha',
+    prompt: 'Cozy matcha latte cafe aesthetic',
+    description: 'Warm oat milk paper with ceremonial matcha green.',
+    canvas: '#F6F5EE',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E9E9DA',
+    ink: '#252B1E',
+    inkMuted: '#58614D',
+    hairline: '#D8DAC7',
+    accent: '#5C7B47',
+    accentHover: '#496337',
+    accentText: '#FFFFFF',
+    darkroomBg: '#11140E',
+    fontDisplay: 'Fraunces',
+    defaultBorderColor: 'green',
+  },
+  {
+    id: 'preset-cherry-blossom',
+    name: 'Cherry Blossom',
+    style: 'sakura',
+    prompt: 'Japanese sakura cherry blossom spring theme',
+    description: 'Pale sakura petal canvas with plum blossom contrast.',
+    canvas: '#FFF6F8',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F8E7EC',
+    ink: '#3C1D28',
+    inkMuted: '#784C5C',
+    hairline: '#EED4DC',
+    accent: '#D85A82',
+    accentHover: '#BA4269',
+    accentText: '#FFFFFF',
+    darkroomBg: '#1A0D12',
+    fontDisplay: 'Playfair Display',
+    defaultBorderColor: 'pink',
+  },
+  {
+    id: 'preset-sunset-coral',
+    name: 'Sunset Coral',
+    style: 'coral',
+    prompt: 'Vibrant tropical sunset coral party theme',
+    description: 'Sun-baked peach sand energized by tropical coral.',
+    canvas: '#FDF5F1',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F7E5DC',
+    ink: '#331B16',
+    inkMuted: '#6F4941',
+    hairline: '#ECD1C6',
+    accent: '#D95338',
+    accentHover: '#B84027',
+    accentText: '#FFFFFF',
+    darkroomBg: '#170C09',
+    fontDisplay: 'Bricolage Grotesque',
+    defaultBorderColor: 'red',
+  },
+  {
+    id: 'preset-winter-wonderland',
+    name: 'Winter Frost',
+    style: 'winter',
+    prompt: 'Icy winter wonderland blue and silver theme',
+    description: 'Crisp snowflake white paired with glacial sapphire.',
+    canvas: '#F2F7FC',
+    surface: '#FFFFFF',
+    surfaceAlt: '#E2EDF7',
+    ink: '#13263B',
+    inkMuted: '#4A637D',
+    hairline: '#CDDCEB',
+    accent: '#276EB0',
+    accentHover: '#1D568C',
+    accentText: '#FFFFFF',
+    darkroomBg: '#0A131E',
+    fontDisplay: 'Playfair Display',
+    defaultBorderColor: 'blue',
   },
 ];
 
@@ -439,13 +639,14 @@ export function AdminPage({
   const activeTheme = draft?.theme || DEFAULT_THEME;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
+    <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
       {/* Top Bar */}
-      <header className="shrink-0 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]">
+      <header className="shrink-0 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3 md:px-10">
           <div className="flex min-w-0 items-center gap-6">
-            <span className="font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
-              {draft?.brandName || "Sammy's"}
+            <span className="inline-flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
+              <ThemeEmblem theme={activeTheme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
+              <span>{draft?.brandName || "Sammy's"}</span>
             </span>
             <nav className="hidden items-center gap-4 text-sm font-medium lg:flex">
               {tabs.map((tab) => (
@@ -517,18 +718,18 @@ export function AdminPage({
         {/* TAB 1: AI THEME MAKER */}
         {activeTab === 'theme' && draft && (
           <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
-            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:min-h-0 lg:col-span-7">
-              <div className="space-y-4">
+            <section className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-4 md:min-h-0 lg:col-span-7">
+              <div className="space-y-3">
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--theme-ink)]">
+                    <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)]">
                       AI Theme Maker
                     </h1>
-                    <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
-                      Describe your event vibe and generate a cohesive color palette and typography for the entire app.
+                    <p className="mt-0.5 text-xs text-[var(--theme-ink-muted)]">
+                      Transforms colors, card shapes, icons, and animations across the entire app.
                     </p>
                   </div>
-                  <Palette className="h-6 w-6 shrink-0 text-[var(--theme-accent)]" />
+                  <Palette className="h-5 w-5 shrink-0 text-[var(--theme-accent)]" />
                 </div>
 
                 <div>
@@ -536,30 +737,30 @@ export function AdminPage({
                     htmlFor="theme-prompt-input"
                     className="block text-xs font-semibold text-[var(--theme-ink)]"
                   >
-                    Theme prompt
+                    Custom theme prompt
                   </label>
-                  <div className="mt-1.5 flex flex-col gap-2.5 sm:flex-row">
+                  <div className="mt-1 flex flex-col gap-2 sm:flex-row">
                     <textarea
                       id="theme-prompt-input"
-                      rows={2}
+                      rows={1}
                       maxLength={280}
                       value={themePrompt}
                       onChange={(e) => {
                         setThemePrompt(e.target.value);
                         setThemeError('');
                       }}
-                      placeholder="e.g., Midnight Gold New Year's Eve Gala with dark velvet tones"
-                      className="flex-1 resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3.5 py-2.5 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
+                      placeholder="e.g., Retro pixel arcade birthday with bright lime accents"
+                      className="min-h-[42px] flex-1 resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => void handleGenerateTheme()}
                       disabled={generatingTheme}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap shrink-0 sm:self-stretch"
+                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-5 py-2 text-xs font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap shrink-0"
                     >
                       {generatingTheme ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           <span>Generating...</span>
                         </>
                       ) : (
@@ -570,27 +771,30 @@ export function AdminPage({
                 </div>
 
                 <div>
-                  <p className="text-xs font-medium text-[var(--theme-ink-muted)]">
-                    Ready-made themes (instant apply)
+                  <p className="text-xs font-semibold text-[var(--theme-ink-muted)]">
+                    Ready-made themes ({READY_MADE_THEMES.length})
                   </p>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                     {READY_MADE_THEMES.map((preset) => (
                       <button
                         key={preset.id}
                         type="button"
                         disabled={saving || generatingTheme}
                         onClick={() => void handleApplyReadyTheme(preset)}
-                        className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:opacity-50 ${
                           activeTheme.id === preset.id
-                            ? 'border-[var(--theme-accent)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink)]'
+                            ? 'border-[var(--theme-accent)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink)] ring-1 ring-[var(--theme-accent)]'
                             : 'border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
                         }`}
                       >
                         <span
-                          className="h-3 w-3 shrink-0 rounded-full border border-black/15"
-                          style={{backgroundColor: preset.accent}}
-                        />
-                        <span>{preset.name}</span>
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-black/15"
+                          style={{backgroundColor: preset.canvas, color: preset.accent}}
+                          title={preset.name}
+                        >
+                          <ThemeEmblem theme={preset} className="h-3 w-3" />
+                        </span>
+                        <span className="truncate">{preset.name}</span>
                       </button>
                     ))}
                   </div>
@@ -610,11 +814,12 @@ export function AdminPage({
               <div className="border-t border-[var(--theme-hairline)] pt-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <p className="font-display text-lg font-semibold text-[var(--theme-ink)]">
-                      Active: {activeTheme.name}
+                    <p className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[var(--theme-ink)]">
+                      <ThemeEmblem theme={activeTheme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
+                      <span>Active: {activeTheme.name}</span>
                     </p>
                     <p className="text-xs text-[var(--theme-ink-muted)]">
-                      {activeTheme.description} · Display font: {activeTheme.fontDisplay}
+                      {activeTheme.description} · Style: {getThemeStyleLabel(resolveThemeStyle(activeTheme))} · Font: {activeTheme.fontDisplay}
                     </p>
                   </div>
                   <button

@@ -1,6 +1,7 @@
 import {ArrowRight, Camera} from 'lucide-react';
 import {useState} from 'react';
 import type {BoothSettings} from '../shared/types.ts';
+import {ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface WelcomePageProps {
   settings: BoothSettings;
@@ -14,11 +15,12 @@ export function WelcomePage({settings, onStart}: WelcomePageProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
+    <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
       {/* Compact top header showing editable booth name */}
       <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-8 px-6 py-3 md:px-10">
-        <span className="font-display text-2xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
-          {settings.brandName || "Sammy's"}
+        <span className="inline-flex items-center gap-2 font-display text-2xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
+          <ThemeEmblem theme={settings.theme} className="h-5 w-5 text-[var(--theme-accent)]" />
+          <span>{settings.brandName || "Sammy's"}</span>
         </span>
         <span className="text-sm font-medium text-[var(--theme-ink-muted)] whitespace-nowrap shrink-0 tabular-nums">
           9 Shots · {settings.countdownSeconds}s Timer

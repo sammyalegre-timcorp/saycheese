@@ -26,7 +26,9 @@ export type ThemeFontDisplay =
   | 'Playfair Display'
   | 'Outfit'
   | 'Bricolage Grotesque'
-  | 'DM Sans';
+  | 'DM Sans'
+  | 'Fredoka'
+  | 'Silkscreen';
 
 export const ALLOWED_DISPLAY_FONTS: ThemeFontDisplay[] = [
   'Fraunces',
@@ -34,6 +36,47 @@ export const ALLOWED_DISPLAY_FONTS: ThemeFontDisplay[] = [
   'Outfit',
   'Bricolage Grotesque',
   'DM Sans',
+  'Fredoka',
+  'Silkscreen',
+];
+
+export type ThemeStyleId =
+  | 'editorial'
+  | 'christmas'
+  | 'pixel'
+  | 'cutesy'
+  | 'gala'
+  | 'botanical'
+  | 'neon'
+  | 'coastal'
+  | 'autumn'
+  | 'monochrome'
+  | 'spooky'
+  | 'royal'
+  | 'sunshine'
+  | 'matcha'
+  | 'sakura'
+  | 'coral'
+  | 'winter';
+
+export const ALLOWED_THEME_STYLES: ThemeStyleId[] = [
+  'editorial',
+  'christmas',
+  'pixel',
+  'cutesy',
+  'gala',
+  'botanical',
+  'neon',
+  'coastal',
+  'autumn',
+  'monochrome',
+  'spooky',
+  'royal',
+  'sunshine',
+  'matcha',
+  'sakura',
+  'coral',
+  'winter',
 ];
 
 export interface BoothTheme {
@@ -41,6 +84,7 @@ export interface BoothTheme {
   name: string;
   prompt: string;
   description: string;
+  style?: ThemeStyleId;
   canvas: string;
   surface: string;
   surfaceAlt: string;
@@ -53,6 +97,30 @@ export interface BoothTheme {
   darkroomBg: string;
   fontDisplay: ThemeFontDisplay;
   defaultBorderColor: BorderColorId;
+}
+
+export function resolveThemeStyle(theme?: Partial<BoothTheme> | null): ThemeStyleId {
+  if (theme?.style && ALLOWED_THEME_STYLES.includes(theme.style)) {
+    return theme.style;
+  }
+  const haystack = `${theme?.id || ''} ${theme?.name || ''} ${theme?.prompt || ''}`.toLowerCase();
+  if (/christmas|xmas|holiday|santa|holly/.test(haystack)) return 'christmas';
+  if (/pixel|8-bit|8bit|gameboy|sprite/.test(haystack)) return 'pixel';
+  if (/cutesy|kawaii|cute|pastel|blush|strawberry/.test(haystack)) return 'cutesy';
+  if (/midnight|gold|gala|new year|nye|champagne/.test(haystack)) return 'gala';
+  if (/spooky|halloween|ghost|pumpkin/.test(haystack)) return 'spooky';
+  if (/neon|arcade|cyber|80s|synth|disco/.test(haystack)) return 'neon';
+  if (/sakura|cherry blossom/.test(haystack)) return 'sakura';
+  if (/autumn|fall|harvest|thanksgiving/.test(haystack)) return 'autumn';
+  if (/winter|frost|snow|ice/.test(haystack)) return 'winter';
+  if (/coastal|ocean|beach|summer|sea/.test(haystack)) return 'coastal';
+  if (/coral|tropical|sunset/.test(haystack)) return 'coral';
+  if (/lavender|purple|royal|prom|violet/.test(haystack)) return 'royal';
+  if (/sunshine|yellow|honey|daisy/.test(haystack)) return 'sunshine';
+  if (/matcha|cafe|latte/.test(haystack)) return 'matcha';
+  if (/sage|wedding|emerald|forest|botanical/.test(haystack)) return 'botanical';
+  if (/monochrome|black and white|minimal|runway/.test(haystack)) return 'monochrome';
+  return 'editorial';
 }
 
 export const DEFAULT_THEME: BoothTheme = {

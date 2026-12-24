@@ -26,7 +26,7 @@ export function LayoutSelectPage({
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
+    <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
       {/* Compact top bar */}
       <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 md:px-10">
         <button

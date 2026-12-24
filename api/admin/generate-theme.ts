@@ -18,7 +18,9 @@ type ThemeFontDisplay =
   | 'Playfair Display'
   | 'Outfit'
   | 'Bricolage Grotesque'
-  | 'DM Sans';
+  | 'DM Sans'
+  | 'Fredoka'
+  | 'Silkscreen';
 
 interface ServerlessReq {
   method?: string;
@@ -40,6 +42,8 @@ const VALID_FONT_SET = new Set<string>([
   'Outfit',
   'Bricolage Grotesque',
   'DM Sans',
+  'Fredoka',
+  'Silkscreen',
 ]);
 const VALID_BORDER_SET = new Set<string>([
   'black',
@@ -53,6 +57,26 @@ const VALID_BORDER_SET = new Set<string>([
   'brown',
   'gray',
 ]);
+const ALLOWED_THEME_STYLES = [
+  'editorial',
+  'christmas',
+  'pixel',
+  'cutesy',
+  'gala',
+  'botanical',
+  'neon',
+  'coastal',
+  'autumn',
+  'monochrome',
+  'spooky',
+  'royal',
+  'sunshine',
+  'matcha',
+  'sakura',
+  'coral',
+  'winter',
+];
+const VALID_STYLE_SET = new Set<string>(ALLOWED_THEME_STYLES);
 
 const FALLBACK_THEME = {
   id: 'default-editorial',
@@ -90,6 +114,11 @@ function sanitizeTheme(obj: Record<string, unknown>, prompt: string) {
       ? (obj.defaultBorderColor as BorderColorId)
       : FALLBACK_THEME.defaultBorderColor;
 
+  const style =
+    typeof obj.style === 'string' && VALID_STYLE_SET.has(obj.style)
+      ? obj.style
+      : undefined;
+
   return {
     id: `theme_${crypto.randomBytes(6).toString('hex')}`,
     name:
@@ -101,6 +130,7 @@ function sanitizeTheme(obj: Record<string, unknown>, prompt: string) {
       typeof obj.description === 'string' && obj.description.trim().length > 0
         ? obj.description.trim().slice(0, 180)
         : FALLBACK_THEME.description,
+    ...(style ? {style} : {}),
     canvas: sanitizeHex(obj.canvas, FALLBACK_THEME.canvas),
     surface: sanitizeHex(obj.surface, FALLBACK_THEME.surface),
     surfaceAlt: sanitizeHex(obj.surfaceAlt, FALLBACK_THEME.surfaceAlt),
@@ -151,7 +181,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     res.status(503).json({
       error:
-        'GEMINI_API_KEY is not configured in Vercel Environment Variables yet. Add it in Vercel or pick a ready-made theme below.',
+        'GEMINI_API_KEY is not set in Vercel yet. Add it under Vercel → Settings → Environment Variables and redeploy, or pick one of the ready-made themes above.',
     });
     return;
   }
@@ -172,8 +202,9 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         'inkMuted on canvas/surface must be readable (>= 4.5:1), and accentText on accent buttons must have strong contrast (>= 4.5:1). ' +
         'Supports both light and dark themes (if the user asks for midnight, neon, noir, cyberpunk, gala night, etc., use a rich dark canvas with crisp light ink). ' +
         'All colors must be 6-digit hex codes like #1A2B3C. ' +
-        'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans. ' +
-        'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray.',
+        'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans, Fredoka, Silkscreen. ' +
+        'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray. ' +
+        `style picks the app-wide icon and animation motif and must be one of: ${ALLOWED_THEME_STYLES.join(', ')}.`,
       input: `Create a photo booth app theme for this event: "${prompt}"`,
       response_format: {
         type: 'text',
@@ -183,6 +214,11 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           properties: {
             name: {type: 'string', description: 'Short 2-4 word theme name.'},
             description: {type: 'string', description: 'One concise sentence describing the mood and palette.'},
+            style: {
+              type: 'string',
+              enum: ALLOWED_THEME_STYLES,
+              description: 'Visual style preset controlling animated icons, card shapes, and trim motifs.',
+            },
             canvas: {type: 'string', description: 'Main app background hex color.'},
             surface: {type: 'string', description: 'Card/panel surface hex color.'},
             surfaceAlt: {type: 'string', description: 'Subtle preview well hex color.'},
@@ -195,7 +231,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             darkroomBg: {type: 'string', description: 'Very dark background hex color for the camera capture screen.'},
             fontDisplay: {
               type: 'string',
-              enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans'],
+              enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen'],
             },
             defaultBorderColor: {
               type: 'string',

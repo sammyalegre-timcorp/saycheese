@@ -1,3 +1,4 @@
+import {useEffect, useRef, useState} from 'react';
 import {
   getBorderColorById,
   getFilterById,
@@ -22,6 +23,9 @@ interface MovingStripPreviewProps {
   className?: string;
 }
 
+const PREVIEW_CLIP_MS = 1850;
+const PREVIEW_FREEZE_MS = 1000;
+
 export function MovingStripPreview({
   layoutId,
   filterId,
@@ -34,6 +38,44 @@ export function MovingStripPreview({
   const layout = getLayoutById(layoutId);
   const filter = getFilterById(filterId);
   const border = getBorderColorById(borderColorId);
+
+  const [showShotFreeze, setShowShotFreeze] = useState(false);
+  const [flashTick, setFlashTick] = useState(0);
+  const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+
+  // Mirror the exported video: play prep clips -> flash -> hold actual photo for 1 sec -> loop
+  useEffect(() => {
+    let freezeTimer = 0;
+    let loopTimer = 0;
+
+    const startCycle = () => {
+      setShowShotFreeze(false);
+      for (const v of videoRefs.current) {
+        if (!v) continue;
+        try {
+          v.currentTime = 0;
+          void v.play().catch(() => {});
+        } catch {
+          // Ignore seek errors before metadata is loaded
+        }
+      }
+
+      freezeTimer = window.setTimeout(() => {
+        setShowShotFreeze(true);
+        setFlashTick((t) => t + 1);
+
+        loopTimer = window.setTimeout(() => {
+          startCycle();
+        }, PREVIEW_FREEZE_MS);
+      }, PREVIEW_CLIP_MS);
+    };
+
+    startCycle();
+    return () => {
+      window.clearTimeout(freezeTimer);
+      window.clearTimeout(loopTimer);
+    };
+  }, [slots]);
 
   const isVertical = layout.cols === 1;
   const paddingPct = isVertical ? '7%' : '4%';
@@ -67,8 +109,11 @@ export function MovingStripPreview({
               key={i}
               className="relative h-full w-full min-h-0 overflow-hidden rounded-[2px] bg-[#1E1D1B]"
             >
-              {slot?.videoUrl ? (
+              {slot?.videoUrl && (
                 <video
+                  ref={(el) => {
+                    videoRefs.current[i] = el;
+                  }}
                   src={slot.videoUrl}
                   poster={slot.photoUrl}
                   autoPlay
@@ -78,14 +123,24 @@ export function MovingStripPreview({
                   className="h-full w-full object-cover"
                   style={{filter: filter.cssFilter}}
                 />
-              ) : slot?.photoUrl ? (
+              )}
+              {slot?.photoUrl && (
                 <img
                   src={slot.photoUrl}
                   alt={`Selected shot ${i + 1}`}
-                  className="h-full w-full object-cover"
+                  className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-100 ${
+                    showShotFreeze || !slot.videoUrl ? 'opacity-100' : 'opacity-0'
+                  }`}
                   style={{filter: filter.cssFilter}}
                 />
-              ) : null}
+              )}
+              {showShotFreeze && (
+                <div
+                  key={flashTick}
+                  aria-hidden="true"
+                  className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
+                />
+              )}
             </div>
           );
         })}

@@ -338,13 +338,13 @@ export async function generateAdminTheme(prompt: string): Promise<BoothTheme> {
     });
   } catch {
     throw new Error(
-      'Could not reach the theme generator right now. Please try again or pick a ready-made theme below.'
+      'Could not reach the theme generator right now. Please try again or pick a ready-made theme above.'
     );
   }
 
   if (!isJsonResponse(res)) {
     throw new Error(
-      'AI theme endpoint is not active on this host yet. Redeploy to Vercel with GEMINI_API_KEY set, or pick a ready-made theme below.'
+      'AI theme endpoint is not active on this host yet. Redeploy to Vercel with GEMINI_API_KEY set, or pick a ready-made theme above.'
     );
   }
 

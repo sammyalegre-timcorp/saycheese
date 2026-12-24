@@ -13,11 +13,13 @@ import {
 import {useEffect, useState} from 'react';
 import {fetchBoothSession} from '../lib/api.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
-import type {BoothSession} from '../shared/types.ts';
+import type {BoothSession, BoothTheme} from '../shared/types.ts';
+import {ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface SessionDownloadPageProps {
   sessionId: string;
   brandName: string;
+  theme?: BoothTheme;
   onGoHome: () => void;
 }
 
@@ -30,6 +32,7 @@ function formatBytes(bytes: number): string {
 export function SessionDownloadPage({
   sessionId,
   brandName,
+  theme,
   onGoHome,
 }: SessionDownloadPageProps) {
   const [session, setSession] = useState<BoothSession | null>(null);
@@ -142,14 +145,15 @@ export function SessionDownloadPage({
           />
         </div>
       )}
-      <div className="no-print min-h-screen bg-[var(--theme-canvas)] text-[var(--theme-ink)]">
+      <div className="no-print min-h-screen bg-transparent text-[var(--theme-ink)]">
         <header className="mx-auto flex max-w-5xl items-center justify-between gap-4 border-b border-[var(--theme-hairline)] px-5 py-4 md:px-8">
           <button
             type="button"
             onClick={onGoHome}
-            className="font-display text-lg font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0 hover:text-[var(--theme-accent)]"
+            className="inline-flex items-center gap-2 font-display text-lg font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0 hover:text-[var(--theme-accent)]"
           >
-            {brandName}
+            <ThemeEmblem theme={theme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
+            <span>{brandName}</span>
           </button>
           <span className="truncate text-xs font-medium text-[var(--theme-ink-muted)]">
             {formattedDate}

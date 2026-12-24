@@ -13,16 +13,19 @@ import {useEffect, useMemo, useState} from 'react';
 import {
   getLayoutById,
   type BoothSession,
+  type BoothTheme,
   type BorderColorId,
   type FilterId,
   type LayoutId,
 } from '../shared/types.ts';
 import type {CapturedShot} from './CapturePage.tsx';
 import {MovingStripPreview} from './MovingStripPreview.tsx';
+import {ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface OutputPageProps {
   session: BoothSession;
   brandName: string;
+  theme?: BoothTheme;
   layoutId: LayoutId;
   filterId: FilterId;
   borderColorId: BorderColorId;
@@ -37,11 +40,13 @@ interface OutputPageProps {
   selectedIndices: number[];
   onStartNew: () => void;
   onOpenDownloadPage: (sessionId: string) => void;
+  onRetryVideo?: () => void;
 }
 
 export function OutputPage({
   session,
   brandName,
+  theme,
   layoutId,
   filterId,
   borderColorId,
@@ -56,6 +61,7 @@ export function OutputPage({
   selectedIndices,
   onStartNew,
   onOpenDownloadPage,
+  onRetryVideo,
 }: OutputPageProps) {
   const [copied, setCopied] = useState(false);
   const [previewMode, setPreviewMode] = useState<'photo' | 'video'>('video');
@@ -113,10 +119,11 @@ export function OutputPage({
         <img src={finalImageDataUrl} alt={`${session.eventTitle} photo strip`} />
       </div>
 
-      <div className="no-print flex min-h-screen flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
+      <div className="no-print flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
         <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 md:px-10">
-          <span className="font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
-            {brandName}
+          <span className="inline-flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
+            <ThemeEmblem theme={theme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
+            <span>{brandName}</span>
           </span>
           <button
             type="button"
@@ -306,14 +313,23 @@ export function OutputPage({
                       <Film className="h-4 w-4" />
                       <span>Download Video</span>
                     </a>
-                  ) : (
+                  ) : isEncodingVideo ? (
                     <button
                       type="button"
                       disabled
                       className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-4 py-2 text-sm font-semibold text-[var(--theme-ink-muted)] disabled:cursor-wait whitespace-nowrap"
                     >
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>{isEncodingVideo ? 'Creating video...' : 'Video unavailable'}</span>
+                      <span>Finishing video...</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onRetryVideo}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-[var(--theme-accent)] bg-[var(--theme-surface)] px-4 py-2 text-sm font-semibold text-[var(--theme-accent)] transition-colors hover:bg-[var(--theme-accent)] hover:text-[var(--theme-accent-text)] whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      <span>Retry Video</span>
                     </button>
                   )}
                 </div>

@@ -155,8 +155,9 @@ service cloud.firestore {
         && isValidHex(theme.accentHover)
         && isValidHex(theme.accentText)
         && isValidHex(theme.darkroomBg)
-        && theme.fontDisplay in ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans']
-        && theme.defaultBorderColor in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray'];
+        && theme.fontDisplay in ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen']
+        && theme.defaultBorderColor in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
+        && (!('style' in theme) || (theme.style is string && theme.style.size() <= 32));
     }
 
     function isValidSettings(data) {
