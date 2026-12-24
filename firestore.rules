@@ -14,6 +14,11 @@ service cloud.firestore {
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidAssetId(assetId) {
+      return assetId is string
+        && assetId.matches('^(final|photo-[0-8]|video-[0-8])$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -26,6 +31,10 @@ service cloud.firestore {
       return val is string
         && val.size() <= 512
         && (val == '' || val.matches('^(/api/sessions/|https?://).*'));
+    }
+
+    function isValidHex(val) {
+      return val is string && val.matches('^#[0-9a-fA-F]{6}$');
     }
 
     function isValidSession(data, docId) {
@@ -82,9 +91,108 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAsset(data) {
+      let allowedKeys = [
+        'kind',
+        'index',
+        'filename',
+        'mimeType',
+        'size',
+        'dataUrl',
+        'durationMs',
+        'updatedAt'
+      ];
+      let requiredKeys = [
+        'kind',
+        'index',
+        'filename',
+        'mimeType',
+        'size',
+        'dataUrl',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.kind in ['final', 'photo', 'video']
+        && data.index is int
+        && data.index >= 0
+        && data.index <= 8
+        && data.filename is string
+        && data.filename.size() >= 1
+        && data.filename.size() <= 80
+        && data.mimeType in [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'video/webm',
+          'video/mp4',
+          'video/quicktime'
+        ]
+        && data.size is int
+        && data.size >= 0
+        && data.size <= 1048576
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 960000
+        && data.dataUrl.matches('^data:(image|video)/[a-zA-Z0-9.+\\-]+;base64,.*')
+        && (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 60000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTheme(theme) {
+      return theme is map
+        && theme.id is string && theme.id.size() <= 64
+        && theme.name is string && theme.name.size() <= 48
+        && theme.prompt is string && theme.prompt.size() <= 280
+        && theme.description is string && theme.description.size() <= 180
+        && isValidHex(theme.canvas)
+        && isValidHex(theme.surface)
+        && isValidHex(theme.surfaceAlt)
+        && isValidHex(theme.ink)
+        && isValidHex(theme.inkMuted)
+        && isValidHex(theme.hairline)
+        && isValidHex(theme.accent)
+        && isValidHex(theme.accentHover)
+        && isValidHex(theme.accentText)
+        && isValidHex(theme.darkroomBg)
+        && theme.fontDisplay in ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans']
+        && theme.defaultBorderColor in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray'];
+    }
+
+    function isValidSettings(data) {
+      let requiredKeys = [
+        'brandName',
+        'eventTitle',
+        'welcomeMessage',
+        'layoutFooterText',
+        'countdownSeconds',
+        'enabledLayouts',
+        'instructions',
+        'theme',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(requiredKeys)
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 48
+        && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 80
+        && data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 400
+        && data.layoutFooterText is string && data.layoutFooterText.size() <= 120
+        && data.countdownSeconds is int && data.countdownSeconds >= 2 && data.countdownSeconds <= 15
+        && data.enabledLayouts is list && data.enabledLayouts.size() >= 1 && data.enabledLayouts.size() <= 4
+        && data.instructions is list && data.instructions.size() == 5
+        && isValidTheme(data.theme)
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     // Startup connection check doc (read-only)
     match /test/connection {
       allow get: if true;
+    }
+
+    // Shared booth configuration (event kiosk + admin dashboard without sign-in)
+    match /settings/booth {
+      allow get: if true;
+      allow create, update: if isValidSettings(incoming());
     }
 
     // Photo booth sessions (event kiosk has no sign-in flow; strictly schema-validated)
@@ -117,6 +225,17 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isValidId(sessionId);
+
+      // Compressed final strip, individual photos, and small clips for cross-device QR downloads on static hosts (Vercel)
+      match /assets/{assetId} {
+        allow get: if isValidId(sessionId) && isValidAssetId(assetId);
+        allow list: if isValidId(sessionId) && request.query.limit != null && request.query.limit <= 30;
+        allow create, update: if isValidId(sessionId)
+          && isValidAssetId(assetId)
+          && isValidAsset(incoming())
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(sessionId);
+      }
     }
   }
 }

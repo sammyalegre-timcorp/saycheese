@@ -21,7 +21,10 @@ import {
   type ApiError,
 } from './lib/api.ts';
 import {testFirestoreConnection} from './lib/firebase.ts';
-import {saveSessionToFirestore} from './lib/firebaseSessions.ts';
+import {
+  saveSessionAssetToFirestore,
+  saveSessionToFirestore,
+} from './lib/firebaseSessions.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
 import {
   DEFAULT_SETTINGS,
@@ -167,7 +170,7 @@ export default function App() {
     void refreshSettings();
   }, [cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
 
-  // Upload all 9 photos & 9 video clips for a given session
+  // Upload all 9 photos & 9 video clips for a given session (server API + Firestore assets for Vercel)
   const uploadShotAssets = useCallback(
     async (sessionId: string, captured: CapturedShot[]) => {
       for (const shot of captured) {
@@ -178,6 +181,14 @@ export default function App() {
             index: shot.index,
             blob: shot.photoBlob,
             filename: `photo-${shot.index}.jpg`,
+          });
+          // Store a compressed copy in Firestore so QR scans on phones work even on Vercel
+          await saveSessionAssetToFirestore({
+            sessionId,
+            kind: 'photo',
+            index: shot.index,
+            filename: `photo-${shot.index}.jpg`,
+            blob: shot.photoBlob,
           });
         } catch {
           // Continue uploading remaining items
@@ -198,6 +209,15 @@ export default function App() {
             filename: `video-${shot.index}.${ext}`,
             durationMs: shot.videoDurationMs,
           });
+          // Sync compact clips (<680KB) directly to Firestore for cross-device QR downloads
+          await saveSessionAssetToFirestore({
+            sessionId,
+            kind: 'video',
+            index: shot.index,
+            filename: `video-${shot.index}.${ext}`,
+            blob: shot.videoBlob,
+            durationMs: shot.videoDurationMs,
+          });
         } catch {
           // Continue uploading remaining items
         } finally {
@@ -207,9 +227,19 @@ export default function App() {
 
       try {
         const refreshed = await fetchBoothSession(sessionId);
-        setSession((prev) => (prev && prev.id === refreshed.id ? refreshed : prev));
-        // Save complete session metadata + media URLs to Firestore
-        await saveSessionToFirestore(refreshed).catch((err) => {
+        setSession((prev) => {
+          if (!prev || prev.id !== refreshed.id) return prev;
+          return {
+            ...refreshed,
+            qrDataUrl: refreshed.qrDataUrl || prev.qrDataUrl,
+            shareUrl: refreshed.shareUrl || prev.shareUrl,
+            finalPhoto: refreshed.finalPhoto?.url ? refreshed.finalPhoto : prev.finalPhoto,
+          };
+        });
+        await saveSessionToFirestore(refreshed, {
+          photoCount: captured.length,
+          videoCount: captured.filter((s) => Boolean(s.videoBlob)).length,
+        }).catch((err) => {
           console.warn('Firestore session sync skipped:', err);
         });
       } catch {
@@ -321,6 +351,8 @@ export default function App() {
           filterId,
           borderColorId,
           selectedIndices,
+          eventTitle: settings.eventTitle,
+          layoutFooterText: settings.layoutFooterText,
         });
       };
 
@@ -367,10 +399,23 @@ export default function App() {
       setSession(finalized);
       setStep('output');
 
-      // Persist finalized session record to Firebase Firestore without blocking QR display
-      void saveSessionToFirestore(finalized).catch((err) => {
-        console.warn('Could not save session to Firestore:', err);
-      });
+      // Persist finalized session record & compressed final strip to Firestore for cross-device QR downloads on Vercel
+      void (async () => {
+        try {
+          await saveSessionToFirestore(finalized, {
+            photoCount: shots.length,
+            videoCount: shots.filter((s) => Boolean(s.videoBlob)).length,
+          });
+          await saveSessionAssetToFirestore({
+            sessionId: finalized.id,
+            kind: 'final',
+            filename: 'final.jpg',
+            blob,
+          });
+        } catch (err) {
+          console.warn('Could not save session to Firestore:', err);
+        }
+      })();
     } catch (err) {
       setExportError(
         err instanceof Error

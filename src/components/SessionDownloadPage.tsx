@@ -145,7 +145,8 @@ export function SessionDownloadPage({
                     Final Photo Layout
                   </h2>
                   <p className="text-sm leading-relaxed text-[var(--theme-ink-muted)]">
-                    High-resolution print-ready PNG ({formatBytes(session.finalPhoto.size)}). Save it to your camera roll or share with friends.
+                    High-resolution print-ready image
+                    {session.finalPhoto.size > 0 ? ` (${formatBytes(session.finalPhoto.size)})` : ''}. Save it to your camera roll or share with friends.
                   </p>
                   <div className="flex flex-wrap gap-3 pt-1">
                     <a
