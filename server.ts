@@ -290,6 +290,37 @@ function writeSessionMeta(session: BoothSession): void {
   fs.renameSync(tmpPath, metaPath);
 }
 
+function ensureSessionMeta(sessionId: string, fallbackLayoutId?: unknown): BoothSession | null {
+  const dir = getSessionDir(sessionId);
+  if (!dir) {
+    return null;
+  }
+  const existing = readSessionMeta(sessionId);
+  if (existing) {
+    return existing;
+  }
+  const settings = readSettings();
+  const layoutId: LayoutId =
+    typeof fallbackLayoutId === 'string' && VALID_LAYOUT_IDS.has(fallbackLayoutId as LayoutId)
+      ? (fallbackLayoutId as LayoutId)
+      : settings.enabledLayouts[0] || 'strip-4';
+  const recreated: BoothSession = {
+    id: sessionId,
+    createdAt: new Date().toISOString(),
+    layoutId,
+    filterId: 'original',
+    borderColorId: settings.theme?.defaultBorderColor || 'white',
+    selectedIndices: [],
+    eventTitle: settings.eventTitle,
+    layoutFooterText: settings.layoutFooterText,
+    finalPhoto: null,
+    photos: [],
+    videos: [],
+  };
+  writeSessionMeta(recreated);
+  return recreated;
+}
+
 async function decorateSession(req: Request, session: BoothSession): Promise<BoothSession> {
   const baseUrl = getBaseUrl(req);
   const shareUrl = `${baseUrl}/session/${encodeURIComponent(session.id)}`;
@@ -546,10 +577,10 @@ async function startServer() {
     (req, res) => {
       try {
         const sessionId = String(req.params.sessionId || '');
-        const session = readSessionMeta(sessionId);
+        const session = ensureSessionMeta(sessionId, req.body?.layoutId);
         const dir = getSessionDir(sessionId);
         if (!session || !dir) {
-          res.status(404).json({error: 'Session not found.'});
+          res.status(400).json({error: 'Invalid session ID.'});
           return;
         }
 
@@ -677,9 +708,9 @@ async function startServer() {
   app.post('/api/sessions/:sessionId/finalize', async (req, res) => {
     try {
       const sessionId = String(req.params.sessionId || '');
-      const session = readSessionMeta(sessionId);
+      const session = ensureSessionMeta(sessionId, req.body?.layoutId);
       if (!session) {
-        res.status(404).json({error: 'Session not found.'});
+        res.status(400).json({error: 'Invalid session ID.'});
         return;
       }
 

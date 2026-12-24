@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "BoothSessionRecord": {
+      "title": "BoothSessionRecord",
+      "description": "Metadata and media download references for a completed event photo booth session.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique session identifier matching the document ID."
+        },
+        "eventTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Event title displayed on the printed strip."
+        },
+        "layoutFooterText": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Subtitle printed below the event title."
+        },
+        "layoutId": {
+          "type": "string",
+          "enum": ["strip-3", "strip-4", "grid-4", "grid-6"],
+          "description": "Selected photo layout arrangement."
+        },
+        "filterId": {
+          "type": "string",
+          "enum": ["original", "bw", "vibrant", "sepia", "vintage", "warm", "cool"],
+          "description": "Selected photo filter."
+        },
+        "borderColorId": {
+          "type": "string",
+          "enum": ["black", "white", "pink", "red", "blue", "purple", "yellow", "green", "brown", "gray"],
+          "description": "Selected border color."
+        },
+        "selectedIndices": {
+          "type": "array",
+          "description": "Indices of shots chosen for the strip (max 6 integers 0..8)."
+        },
+        "photoCount": {
+          "type": "number",
+          "description": "Number of captured photos uploaded (0..9)."
+        },
+        "videoCount": {
+          "type": "number",
+          "description": "Number of captured countdown video clips uploaded (0..9)."
+        },
+        "finalPhotoUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Relative or absolute URL to view the final edited photo strip."
+        },
+        "finalPhotoDownloadUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Relative or absolute URL to download the final edited photo strip."
+        },
+        "shareUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Unique QR code share link for the session."
+        },
+        "photoUrls": {
+          "type": "array",
+          "description": "Bounded list (max 9) of URLs to original photos."
+        },
+        "videoUrls": {
+          "type": "array",
+          "description": "Bounded list (max 9) of URLs to countdown video clips."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "eventTitle",
+        "layoutFooterText",
+        "layoutId",
+        "filterId",
+        "borderColorId",
+        "selectedIndices",
+        "photoCount",
+        "videoCount",
+        "finalPhotoUrl",
+        "finalPhotoDownloadUrl",
+        "shareUrl",
+        "photoUrls",
+        "videoUrls",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/sessions/{sessionId}": {
+      "schema": {"$ref": "#/entities/BoothSessionRecord"},
+      "description": "Captured photo booth sessions stored with metadata and media URLs (no binary blobs)."
+    }
+  }
+}

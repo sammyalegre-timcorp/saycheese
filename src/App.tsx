@@ -18,7 +18,10 @@ import {
   fetchBoothSettings,
   finalizeBoothSession,
   uploadSessionMedia,
+  type ApiError,
 } from './lib/api.ts';
+import {testFirestoreConnection} from './lib/firebase.ts';
+import {saveSessionToFirestore} from './lib/firebaseSessions.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
 import {
   DEFAULT_SETTINGS,
@@ -138,6 +141,7 @@ export default function App() {
 
   useEffect(() => {
     void refreshSettings();
+    void testFirestoreConnection();
   }, [refreshSettings]);
 
   const cleanupShots = useCallback(() => {
@@ -163,6 +167,58 @@ export default function App() {
     void refreshSettings();
   }, [cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
 
+  // Upload all 9 photos & 9 video clips for a given session
+  const uploadShotAssets = useCallback(
+    async (sessionId: string, captured: CapturedShot[]) => {
+      for (const shot of captured) {
+        try {
+          await uploadSessionMedia({
+            sessionId,
+            kind: 'photo',
+            index: shot.index,
+            blob: shot.photoBlob,
+            filename: `photo-${shot.index}.jpg`,
+          });
+        } catch {
+          // Continue uploading remaining items
+        } finally {
+          setUploadingCount((c) => Math.max(0, c - 1));
+        }
+      }
+
+      for (const shot of captured) {
+        if (!shot.videoBlob) continue;
+        const ext = shot.videoMimeType.includes('mp4') ? 'mp4' : 'webm';
+        try {
+          await uploadSessionMedia({
+            sessionId,
+            kind: 'video',
+            index: shot.index,
+            blob: shot.videoBlob,
+            filename: `video-${shot.index}.${ext}`,
+            durationMs: shot.videoDurationMs,
+          });
+        } catch {
+          // Continue uploading remaining items
+        } finally {
+          setUploadingCount((c) => Math.max(0, c - 1));
+        }
+      }
+
+      try {
+        const refreshed = await fetchBoothSession(sessionId);
+        setSession((prev) => (prev && prev.id === refreshed.id ? refreshed : prev));
+        // Save complete session metadata + media URLs to Firestore
+        await saveSessionToFirestore(refreshed).catch((err) => {
+          console.warn('Firestore session sync skipped:', err);
+        });
+      } catch {
+        // Keep existing session state
+      }
+    },
+    []
+  );
+
   // Upload all 9 photos & 9 video clips in the background as soon as capture completes
   const startBackgroundUploads = useCallback(
     (layoutId: LayoutId, captured: CapturedShot[]) => {
@@ -187,51 +243,10 @@ export default function App() {
           return;
         }
 
-        // Upload photos first (fast), then video clips
-        for (const shot of captured) {
-          try {
-            await uploadSessionMedia({
-              sessionId: created.id,
-              kind: 'photo',
-              index: shot.index,
-              blob: shot.photoBlob,
-              filename: `photo-${shot.index}.jpg`,
-            });
-          } catch {
-            // Continue uploading remaining items
-          } finally {
-            setUploadingCount((c) => Math.max(0, c - 1));
-          }
-        }
-
-        for (const shot of captured) {
-          if (!shot.videoBlob) continue;
-          const ext = shot.videoMimeType.includes('mp4') ? 'mp4' : 'webm';
-          try {
-            await uploadSessionMedia({
-              sessionId: created.id,
-              kind: 'video',
-              index: shot.index,
-              blob: shot.videoBlob,
-              filename: `video-${shot.index}.${ext}`,
-              durationMs: shot.videoDurationMs,
-            });
-          } catch {
-            // Continue uploading remaining items
-          } finally {
-            setUploadingCount((c) => Math.max(0, c - 1));
-          }
-        }
-
-        try {
-          const refreshed = await fetchBoothSession(created.id);
-          setSession((prev) => (prev && prev.id === refreshed.id ? refreshed : prev));
-        } catch {
-          // Keep existing session state
-        }
+        await uploadShotAssets(created.id, captured);
       })();
     },
-    []
+    [uploadShotAssets]
   );
 
   const handleCaptureComplete = useCallback(
@@ -292,31 +307,70 @@ export default function App() {
 
       setFinalImageDataUrl(dataUrl);
 
+      const finalizeWithSession = async (targetSession: BoothSession): Promise<BoothSession> => {
+        await uploadSessionMedia({
+          sessionId: targetSession.id,
+          kind: 'final',
+          blob,
+          filename: 'final.png',
+        });
+
+        return finalizeBoothSession({
+          sessionId: targetSession.id,
+          layoutId,
+          filterId,
+          borderColorId,
+          selectedIndices,
+        });
+      };
+
       let currentSession: BoothSession;
       if (sessionPromiseRef.current) {
-        currentSession = await sessionPromiseRef.current;
+        try {
+          currentSession = await sessionPromiseRef.current;
+        } catch {
+          currentSession = await createBoothSession(layoutId);
+          sessionPromiseRef.current = Promise.resolve(currentSession);
+        }
       } else {
         currentSession = await createBoothSession(layoutId);
         sessionPromiseRef.current = Promise.resolve(currentSession);
       }
 
-      await uploadSessionMedia({
-        sessionId: currentSession.id,
-        kind: 'final',
-        blob,
-        filename: 'final.png',
-      });
+      let finalized: BoothSession;
+      try {
+        finalized = await finalizeWithSession(currentSession);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        const isNotFound =
+          apiErr?.status === 404 ||
+          (err instanceof Error && /404|not found/i.test(err.message));
+        if (!isNotFound) {
+          throw err;
+        }
 
-      const finalized = await finalizeBoothSession({
-        sessionId: currentSession.id,
-        layoutId,
-        filterId,
-        borderColorId,
-        selectedIndices,
-      });
+        // Recover seamlessly by creating a fresh session and re-uploading shots
+        const freshSession = await createBoothSession(layoutId);
+        sessionPromiseRef.current = Promise.resolve(freshSession);
+        setSession(freshSession);
+        if (shots.length > 0) {
+          const totalUploads = shots.reduce(
+            (acc, shot) => acc + 1 + (shot.videoBlob ? 1 : 0),
+            0
+          );
+          setUploadingCount((prev) => Math.max(prev, totalUploads));
+          void uploadShotAssets(freshSession.id, shots);
+        }
+        finalized = await finalizeWithSession(freshSession);
+      }
 
       setSession(finalized);
       setStep('output');
+
+      // Persist finalized session record to Firebase Firestore without blocking QR display
+      void saveSessionToFirestore(finalized).catch((err) => {
+        console.warn('Could not save session to Firestore:', err);
+      });
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -336,6 +390,7 @@ export default function App() {
     settings.layoutFooterText,
     settings.theme?.fontDisplay,
     shots,
+    uploadShotAssets,
   ]);
 
   if (route.kind === 'admin') {

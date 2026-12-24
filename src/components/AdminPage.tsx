@@ -18,6 +18,10 @@ import {
   saveAdminSettings,
 } from '../lib/api.ts';
 import {
+  deleteFirestoreSession,
+  listFirestoreSessions,
+} from '../lib/firebaseSessions.ts';
+import {
   DEFAULT_THEME,
   LAYOUTS,
   type BoothSession,
@@ -73,13 +77,32 @@ export function AdminPage({
     setLoading(true);
     setLoadingSessions(true);
     try {
-      const [settingsData, sessionsData] = await Promise.all([
-        fetchBoothSettings(),
-        fetchAdminSessions(),
-      ]);
+      const [settingsData, serverSessionsResult, firestoreSessionsResult] =
+        await Promise.all([
+          fetchBoothSettings(),
+          fetchAdminSessions().catch(() => [] as BoothSession[]),
+          listFirestoreSessions(50).catch(() => [] as BoothSession[]),
+        ]);
+
+      // Merge unique sessions by id, preferring the richer record
+      const mergedMap = new Map<string, BoothSession>();
+      const richness = (s: BoothSession) =>
+        (s.finalPhoto ? 10 : 0) + s.photos.length + s.videos.length;
+
+      for (const s of [...firestoreSessionsResult, ...serverSessionsResult]) {
+        const existing = mergedMap.get(s.id);
+        if (!existing || richness(s) > richness(existing)) {
+          mergedMap.set(s.id, s);
+        }
+      }
+
+      const merged = Array.from(mergedMap.values()).sort((a, b) =>
+        a.createdAt < b.createdAt ? 1 : -1
+      );
+
       setDraft(settingsData);
       setThemePrompt(settingsData.theme?.prompt || '');
-      setSessions(sessionsData);
+      setSessions(merged);
       if (settingsData.theme) {
         onThemePreview(settingsData.theme);
       }
@@ -200,8 +223,16 @@ export function AdminPage({
 
   const handleDeleteSession = async (sessionId: string) => {
     try {
-      await deleteAdminSession(sessionId);
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      const results = await Promise.allSettled([
+        deleteAdminSession(sessionId),
+        deleteFirestoreSession(sessionId),
+      ]);
+      const anySucceeded = results.some((r) => r.status === 'fulfilled');
+      if (anySucceeded) {
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      } else {
+        setSaveError('Could not delete session.');
+      }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Could not delete session.');
     }
@@ -730,7 +761,7 @@ export function AdminPage({
                 Captured Sessions
               </h1>
               <p className="text-sm text-[var(--theme-ink-muted)]">
-                Recent guest sessions stored on the server with photos, final strips, and countdown video clips.
+                Recent guest sessions synced to Firebase with photos, final strips, and countdown video clips.
               </p>
             </div>
 

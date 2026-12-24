@@ -7,6 +7,10 @@ import type {
   LayoutId,
 } from '../shared/types.ts';
 
+export interface ApiError extends Error {
+  status?: number;
+}
+
 async function parseJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -14,7 +18,9 @@ async function parseJson<T>(res: Response): Promise<T> {
       data && typeof data.error === 'string'
         ? data.error
         : `Request failed (${res.status})`;
-    throw new Error(message);
+    const err: ApiError = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }

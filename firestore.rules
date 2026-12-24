@@ -1,0 +1,122 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 8
+        && id.size() <= 48
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUrl(val) {
+      return val is string
+        && val.size() <= 512
+        && (val == '' || val.matches('^(/api/sessions/|https?://).*'));
+    }
+
+    function isValidSession(data, docId) {
+      let requiredKeys = [
+        'id',
+        'eventTitle',
+        'layoutFooterText',
+        'layoutId',
+        'filterId',
+        'borderColorId',
+        'selectedIndices',
+        'photoCount',
+        'videoCount',
+        'finalPhotoUrl',
+        'finalPhotoDownloadUrl',
+        'shareUrl',
+        'photoUrls',
+        'videoUrls',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(requiredKeys)
+        && data.id is string
+        && data.id == docId
+        && isValidId(data.id)
+        && data.eventTitle is string
+        && data.eventTitle.size() >= 1
+        && data.eventTitle.size() <= 80
+        && data.layoutFooterText is string
+        && data.layoutFooterText.size() <= 120
+        && data.layoutId in ['strip-3', 'strip-4', 'grid-4', 'grid-6']
+        && data.filterId in ['original', 'bw', 'vibrant', 'sepia', 'vintage', 'warm', 'cool']
+        && data.borderColorId in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
+        && data.selectedIndices is list
+        && data.selectedIndices.size() <= 6
+        && (data.selectedIndices.size() == 0 || (data.selectedIndices[0] is int && data.selectedIndices[0] >= 0 && data.selectedIndices[0] <= 8))
+        && data.photoCount is int
+        && data.photoCount >= 0
+        && data.photoCount <= 9
+        && data.videoCount is int
+        && data.videoCount >= 0
+        && data.videoCount <= 9
+        && isValidUrl(data.finalPhotoUrl)
+        && isValidUrl(data.finalPhotoDownloadUrl)
+        && isValidUrl(data.shareUrl)
+        && data.photoUrls is list
+        && data.photoUrls.size() <= 9
+        && (data.photoUrls.size() == 0 || isValidUrl(data.photoUrls[0]))
+        && data.videoUrls is list
+        && data.videoUrls.size() <= 9
+        && (data.videoUrls.size() == 0 || isValidUrl(data.videoUrls[0]))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Startup connection check doc (read-only)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Photo booth sessions (event kiosk has no sign-in flow; strictly schema-validated)
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if request.query.limit != null && request.query.limit <= 100;
+      allow create: if isValidId(sessionId)
+        && isValidSession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isValidSession(incoming(), sessionId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'eventTitle',
+          'layoutFooterText',
+          'layoutId',
+          'filterId',
+          'borderColorId',
+          'selectedIndices',
+          'photoCount',
+          'videoCount',
+          'finalPhotoUrl',
+          'finalPhotoDownloadUrl',
+          'shareUrl',
+          'photoUrls',
+          'videoUrls',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(sessionId);
+    }
+  }
+}
