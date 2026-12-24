@@ -82,6 +82,8 @@ export function MovingStripPreview({
   }, [slots]);
 
   const isVertical = layout.cols === 1;
+  const ratioWH = layout.canvasWidth / layout.canvasHeight;
+  const ratioHW = layout.canvasHeight / layout.canvasWidth;
   const gridWidth = layout.canvasWidth - metrics.padX * 2;
   const gridHeight = layout.canvasHeight - metrics.padTop - metrics.footerHeight;
 
@@ -99,13 +101,18 @@ export function MovingStripPreview({
 
   return (
     <div
-      className={`relative h-full max-h-full max-w-full overflow-hidden rounded-[4px] ${className}`}
-      style={{
-        aspectRatio: `${layout.canvasWidth} / ${layout.canvasHeight}`,
-        backgroundColor: border.hex,
-        boxShadow: `${outlineShadow}0 14px 38px -14px rgba(0,0,0,0.34)`,
-      }}
+      className="flex h-full min-h-[260px] w-full items-center justify-center md:min-h-0"
+      style={{containerType: 'size'}}
     >
+      <div
+        className={`relative overflow-hidden rounded-[4px] ${className}`}
+        style={{
+          width: `min(100cqw, calc(100cqh * ${ratioWH}))`,
+          height: `min(100cqh, calc(100cqw * ${ratioHW}))`,
+          backgroundColor: border.hex,
+          boxShadow: `${outlineShadow}0 14px 38px -14px rgba(0,0,0,0.34)`,
+        }}
+      >
       <div
         className="absolute grid"
         style={{
@@ -203,6 +210,7 @@ export function MovingStripPreview({
             ))}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

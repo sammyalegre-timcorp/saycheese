@@ -95,7 +95,7 @@ export function SelectPhotosPage({
                 <div
                   key={shot.index}
                   className={`flex min-h-[96px] items-center justify-center md:min-h-0 ${
-                    isPortrait4x5 ? 'h-full w-full' : ''
+                    isPortrait4x5 ? 'h-full w-full md:[container-type:size]' : ''
                   }`}
                 >
                   <button
@@ -104,7 +104,7 @@ export function SelectPhotosPage({
                     aria-pressed={isSelected}
                     className={`group relative overflow-hidden rounded-lg bg-[#1C1B19] text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] ${
                       isPortrait4x5
-                        ? 'aspect-[4/5] w-full md:h-full md:w-auto md:max-h-full md:max-w-full'
+                        ? 'aspect-[4/5] w-full md:aspect-auto md:h-[min(100cqh,calc(100cqw*1.25))] md:w-[min(100cqw,calc(100cqh*0.8))]'
                         : 'h-full min-h-[96px] w-full md:min-h-0'
                     } ${
                       isSelected

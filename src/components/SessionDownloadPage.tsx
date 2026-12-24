@@ -131,7 +131,10 @@ export function SessionDownloadPage({
       .replace(/^-|-$/g, '') || 'photo-strip';
 
   const photoDownloadName = `${slugTitle}-${session.id}.png`;
-  const videoExt = session.finalVideo?.filename?.endsWith('.mp4') ? 'mp4' : 'webm';
+  const isMp4 =
+    (session.finalVideo?.filename || '').toLowerCase().endsWith('.mp4') ||
+    (session.finalVideo?.mimeType || '').toLowerCase().includes('mp4');
+  const videoExt = isMp4 ? 'mp4' : 'webm';
   const videoDownloadName = `${slugTitle}-${session.id}-video.${videoExt}`;
   const shareUrl = session.shareUrl || buildSessionShareUrl(session.id);
 
@@ -246,6 +249,7 @@ export function SessionDownloadPage({
               <div className="flex min-h-[300px] flex-1 items-center justify-center rounded-lg bg-[var(--theme-surface-alt)] p-4">
                 {session.finalVideo?.url ? (
                   <video
+                    key={session.finalVideo.url}
                     src={session.finalVideo.url}
                     poster={session.finalPhoto?.url}
                     autoPlay

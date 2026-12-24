@@ -1,3 +1,4 @@
+import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
 import {
   getBorderColorById,
   getFilterById,
@@ -95,12 +96,13 @@ function getRecorderCandidates(): Array<{
   }> = [];
 
   if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
-    // Prefer VP8 / H.264 before VP9 — far faster software encoding and far fewer 0-byte drops
+    // Prefer universal H.264 MP4 first so exported videos send cleanly in Messenger, iMessage, WhatsApp, etc.
     const preferred: Array<{mimeType: string; extension: 'webm' | 'mp4'}> = [
-      {mimeType: 'video/webm;codecs=vp8', extension: 'webm'},
-      {mimeType: 'video/webm', extension: 'webm'},
+      {mimeType: 'video/mp4;codecs=avc1.42001f', extension: 'mp4'},
       {mimeType: 'video/mp4;codecs=avc1', extension: 'mp4'},
       {mimeType: 'video/mp4', extension: 'mp4'},
+      {mimeType: 'video/webm;codecs=vp8', extension: 'webm'},
+      {mimeType: 'video/webm', extension: 'webm'},
       {mimeType: 'video/webm;codecs=vp9', extension: 'webm'},
     ];
     for (const c of preferred) {
@@ -112,8 +114,8 @@ function getRecorderCandidates(): Array<{
 
   // Always end with a plain default MediaRecorder fallback (no explicit mimeType)
   candidates.push({
-    mimeType: 'video/webm',
-    extension: 'webm',
+    mimeType: 'video/mp4',
+    extension: 'mp4',
     useExplicitMime: false,
   });
 
@@ -367,18 +369,197 @@ function attemptEncode(params: {
   });
 }
 
+async function pickSupportedAvcConfig(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number
+): Promise<VideoEncoderConfig | null> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoEncoder.isConfigSupported !== 'function') {
+    return null;
+  }
+
+  // H.264 Baseline Profile first for widest compatibility across Messenger, iMessage, WhatsApp, iOS, and Android
+  const codecs = [
+    'avc1.42001f',
+    'avc1.420028',
+    'avc1.4d0028',
+    'avc1.640028',
+  ];
+
+  for (const codec of codecs) {
+    const config: VideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      avc: {format: 'avc'},
+    };
+    try {
+      const support = await VideoEncoder.isConfigSupported(config);
+      if (support.supported) {
+        return support.config || config;
+      }
+    } catch {
+      // Try next H.264 profile/level
+    }
+  }
+  return null;
+}
+
+function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
+async function encodeWithWebCodecsMp4(params: {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  drawFrame: (elapsedMs: number) => void;
+  videos: HTMLVideoElement[];
+  clipDurationMs: number;
+  freezeShotMs: number;
+  signal?: AbortSignal;
+}): Promise<{blob: Blob; mimeType: string; extension: 'mp4'} | null> {
+  const {canvas, width, height, drawFrame, videos, clipDurationMs, freezeShotMs, signal} = params;
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return null;
+  }
+
+  const fps = 20;
+  const frameIntervalMs = 1000 / fps;
+  const frameDurationUs = Math.round(frameIntervalMs * 1000);
+  // ~900 kbps keeps the ~2.85s moving strip crisp, fast to send, and under Firestore's 700 KB limit
+  const config = await pickSupportedAvcConfig(width, height, fps, 900_000);
+  if (!config) {
+    return null;
+  }
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: {
+      codec: 'avc',
+      width,
+      height,
+    },
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
+  });
+
+  let encoderError: Error | null = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      muxer.addVideoChunk(chunk, meta);
+    },
+    error: (err) => {
+      encoderError = err instanceof Error ? err : new Error('H.264 video encoding failed.');
+    },
+  });
+
+  const encodeCurrentCanvasFrame = (frameIndex: number) => {
+    if (encoderError) throw encoderError;
+    if (signal?.aborted) throw createAbortError();
+    const frame = new VideoFrame(canvas, {
+      timestamp: frameIndex * frameDurationUs,
+      duration: frameDurationUs,
+    });
+    try {
+      const isKeyFrame = frameIndex === 0 || frameIndex % fps === 0;
+      encoder.encode(frame, {keyFrame: isKeyFrame});
+    } finally {
+      frame.close();
+    }
+  };
+
+  try {
+    encoder.configure(config);
+
+    // Start all source countdown clips in sync from the beginning
+    for (const v of videos) {
+      try {
+        v.currentTime = 0;
+        void v.play().catch(() => {});
+      } catch {
+        // Ignore seek errors on unready clips
+      }
+    }
+
+    const clipFrames = Math.max(1, Math.round(clipDurationMs / frameIntervalMs));
+    const freezeFrames = Math.max(1, Math.round(freezeShotMs / frameIntervalMs));
+    let frameIndex = 0;
+
+    // 1. Sample live motion frames while countdown clips play naturally
+    for (let i = 0; i < clipFrames; i++) {
+      if (encoderError) throw encoderError;
+      if (signal?.aborted) throw createAbortError();
+      drawFrame(i * frameIntervalMs);
+      encodeCurrentCanvasFrame(frameIndex++);
+      if (i < clipFrames - 1) {
+        await waitMs(frameIntervalMs, signal);
+      }
+    }
+
+    // 2. Immediately append the 1-second flash + actual shot hold without extra wall-clock delay
+    for (let j = 0; j < freezeFrames; j++) {
+      if (encoderError) throw encoderError;
+      if (signal?.aborted) throw createAbortError();
+      drawFrame(clipDurationMs + j * frameIntervalMs);
+      encodeCurrentCanvasFrame(frameIndex++);
+    }
+
+    await encoder.flush();
+    if (encoderError) throw encoderError;
+    muxer.finalize();
+
+    const buffer = target.buffer;
+    if (!buffer || buffer.byteLength === 0) {
+      return null;
+    }
+
+    return {
+      blob: new Blob([buffer], {type: 'video/mp4'}),
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+    };
+  } finally {
+    try {
+      if (encoder.state !== 'closed') {
+        encoder.close();
+      }
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
 /**
  * Composites the selected shots' countdown video clips into a single downloadable
  * moving photo strip matching the chosen layout, filter, border color, and title.
  *
- * Uses an offscreen cached static border canvas, VP8/MP4 fast encoding, an
- * in-DOM hidden canvas (prevents 0-byte captureStream bugs), and a 1-second
- * hold on the actual captured still photo at the end.
+ * Primarily exports a universal fast-start H.264 MP4 via WebCodecs + mp4-muxer
+ * (sendable on Messenger, iMessage, WhatsApp, Instagram, SMS, iOS & Android),
+ * with an automatic MP4-first MediaRecorder fallback for older browsers.
  */
 export async function renderVideoStrip(
   options: RenderVideoStripOptions
 ): Promise<RenderedVideoStrip> {
-  if (typeof MediaRecorder === 'undefined') {
+  if (typeof VideoEncoder === 'undefined' && typeof MediaRecorder === 'undefined') {
     throw new Error('Video export is not supported in this browser.');
   }
   if (options.signal?.aborted) {
@@ -391,7 +572,7 @@ export async function renderVideoStrip(
   const needsFilter = filter.id !== 'original' && filter.cssFilter !== 'none';
 
   // Balanced resolution: crisp for phone/social sharing, super fast to encode & small for Firestore
-  const scale = layout.cols === 1 ? 0.44 : 0.36;
+  const scale = layout.cols === 1 ? 0.44 : layout.id === 'grid-6' ? 0.34 : 0.36;
   const width = Math.round((layout.canvasWidth * scale) / 2) * 2;
   const height = Math.round((layout.canvasHeight * scale) / 2) * 2;
 
@@ -620,6 +801,38 @@ export async function renderVideoStrip(
         ctx.restore();
       }
     };
+
+    // 1. Primary path: Universal fast-start H.264 MP4 (works on Messenger, iMessage, WhatsApp, iOS, Android)
+    try {
+      const mp4Result = await encodeWithWebCodecsMp4({
+        canvas,
+        width,
+        height,
+        drawFrame,
+        videos: videosToClean,
+        clipDurationMs,
+        freezeShotMs: FREEZE_SHOT_MS,
+        signal: options.signal,
+      });
+      if (mp4Result) {
+        return {
+          blob: mp4Result.blob,
+          mimeType: mp4Result.mimeType,
+          extension: mp4Result.extension,
+          durationMs: Math.round(targetDurationMs),
+        };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      // Fall back to MediaRecorder if WebCodecs fails in this browser/GPU environment
+    }
+
+    // 2. Fallback path: MediaRecorder (prefers MP4/H.264 before WebM)
+    if (typeof MediaRecorder === 'undefined') {
+      throw new Error('Could not encode moving photo strip video in this browser.');
+    }
 
     const candidates = getRecorderCandidates();
     let lastError: Error | null = null;

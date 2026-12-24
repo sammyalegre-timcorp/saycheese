@@ -127,7 +127,7 @@ export default function App() {
   const [session, setSession] = useState<BoothSession | null>(null);
   const [finalImageDataUrl, setFinalImageDataUrl] = useState<string>('');
   const [finalVideoUrl, setFinalVideoUrl] = useState<string>('');
-  const [finalVideoFilename, setFinalVideoFilename] = useState<string>('moving-strip.webm');
+  const [finalVideoFilename, setFinalVideoFilename] = useState<string>('moving-strip.mp4');
   const [isEncodingVideo, setIsEncodingVideo] = useState<boolean>(false);
   const [videoEncodeError, setVideoEncodeError] = useState<string>('');
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -209,7 +209,7 @@ export default function App() {
     sessionPromiseRef.current = null;
     setFinalImageDataUrl('');
     setFinalVideoUrl('');
-    setFinalVideoFilename('moving-strip.webm');
+    setFinalVideoFilename('moving-strip.mp4');
     setIsEncodingVideo(false);
     setVideoEncodeError('');
     setExportError('');

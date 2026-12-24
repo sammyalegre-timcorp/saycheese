@@ -387,13 +387,22 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
 
       {/* Main viewfinder stage constrained neatly so filmstrip always shows */}
       <main className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 px-5 py-4 md:px-8">
-        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-[#0E0E10] shadow-2xl">
+        <div
+          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-[#0E0E10] shadow-2xl"
+          style={isPortrait4x5 ? {containerType: 'size'} : undefined}
+        >
           <div
             className={`relative flex items-center justify-center overflow-hidden ${
-              isPortrait4x5
-                ? 'aspect-[4/5] h-full max-h-full max-w-full rounded-md ring-1 ring-white/25'
-                : 'h-full w-full'
+              isPortrait4x5 ? 'rounded-md ring-1 ring-white/25' : 'h-full w-full'
             }`}
+            style={
+              isPortrait4x5
+                ? {
+                    width: 'min(100cqw, calc(100cqh * 0.8))',
+                    height: 'min(100cqh, calc(100cqw * 1.25))',
+                  }
+                : undefined
+            }
           >
             <video
               ref={videoRef}

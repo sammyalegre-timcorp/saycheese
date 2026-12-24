@@ -41,7 +41,8 @@ export function PhotoStripPreview({
   const metrics = getStripMetrics(layout.id);
   const footerLines = splitFooterLines(footerText);
 
-  const aspectRatio = `${layout.canvasWidth} / ${layout.canvasHeight}`;
+  const ratioWH = layout.canvasWidth / layout.canvasHeight;
+  const ratioHW = layout.canvasHeight / layout.canvasWidth;
   const gridWidth = layout.canvasWidth - metrics.padX * 2;
   const gridHeight = layout.canvasHeight - metrics.padTop - metrics.footerHeight;
 
@@ -59,15 +60,21 @@ export function PhotoStripPreview({
 
   return (
     <div
-      className="relative mx-auto h-full max-h-full max-w-full overflow-hidden transition-colors duration-200"
-      style={{
-        aspectRatio,
-        width: 'auto',
-        backgroundColor: border.hex,
-        boxShadow: `0 0 0 1px ${outlineColor}, 0 12px 30px -14px rgba(0, 0, 0, 0.28)`,
-        borderRadius: compact ? '4px' : '6px',
-      }}
+      className={`flex h-full w-full items-center justify-center ${
+        compact ? 'min-h-[140px]' : 'min-h-[260px] md:min-h-0'
+      }`}
+      style={{containerType: 'size'}}
     >
+      <div
+        className="relative overflow-hidden transition-colors duration-200"
+        style={{
+          width: `min(100cqw, calc(100cqh * ${ratioWH}))`,
+          height: `min(100cqh, calc(100cqw * ${ratioHW}))`,
+          backgroundColor: border.hex,
+          boxShadow: `0 0 0 1px ${outlineColor}, 0 12px 30px -14px rgba(0, 0, 0, 0.28)`,
+          borderRadius: compact ? '4px' : '6px',
+        }}
+      >
       {/* Photo cell grid placed at exact canvas coordinates (true 4:5 on 2x2 & 2x3) */}
       <div
         className="absolute grid"
@@ -168,6 +175,7 @@ export function PhotoStripPreview({
             ))}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

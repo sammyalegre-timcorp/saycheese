@@ -267,8 +267,8 @@ export const LAYOUTS: LayoutDefinition[] = [
     photoCount: 6,
     cols: 2,
     rows: 3,
-    canvasWidth: 1380,
-    canvasHeight: 2790,
+    canvasWidth: 1460,
+    canvasHeight: 2940,
   },
 ];
 

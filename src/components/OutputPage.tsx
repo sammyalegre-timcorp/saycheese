@@ -109,7 +109,10 @@ export function OutputPage({
       .replace(/^-|-$/g, '') || 'photo-strip';
 
   const photoDownloadFilename = `${slugTitle}-${session.id}.png`;
-  const videoExt = finalVideoFilename.endsWith('.mp4') ? 'mp4' : 'webm';
+  const isMp4 =
+    finalVideoFilename.toLowerCase().endsWith('.mp4') ||
+    (session.finalVideo?.mimeType || '').toLowerCase().includes('mp4');
+  const videoExt = isMp4 ? 'mp4' : 'webm';
   const videoDownloadFilename = `${slugTitle}-${session.id}-video.${videoExt}`;
   const videoHref = finalVideoUrl || session.finalVideo?.downloadUrl || session.finalVideo?.url || '';
 
