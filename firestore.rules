@@ -7,6 +7,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'sammyalegre.tim@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string
         && id.size() >= 8
@@ -37,28 +43,21 @@ service cloud.firestore {
       return val is string && val.matches('^#[0-9a-fA-F]{6}$');
     }
 
-    function isValidSession(data, docId) {
-      let requiredKeys = [
-        'id',
-        'eventTitle',
-        'layoutFooterText',
-        'layoutId',
-        'filterId',
-        'borderColorId',
-        'selectedIndices',
-        'photoCount',
-        'videoCount',
-        'finalPhotoUrl',
-        'finalPhotoDownloadUrl',
-        'shareUrl',
-        'photoUrls',
-        'videoUrls',
-        'createdAt',
-        'updatedAt'
+    function isValidFontDisplay(font) {
+      return font in [
+        'Fraunces',
+        'Playfair Display',
+        'Cormorant Garamond',
+        'Outfit',
+        'Bricolage Grotesque',
+        'DM Sans',
+        'Fredoka',
+        'Silkscreen'
       ];
-      return data.keys().hasAll(requiredKeys)
-        && data.keys().hasOnly(requiredKeys)
-        && data.id is string
+    }
+
+    function isValidSessionCore(data, docId) {
+      return data.id is string
         && data.id == docId
         && isValidId(data.id)
         && data.eventTitle is string
@@ -68,7 +67,10 @@ service cloud.firestore {
         && data.layoutFooterText.size() <= 240
         && data.layoutId in ['strip-3', 'strip-4', 'grid-4', 'grid-6']
         && data.filterId in ['original', 'bw', 'vibrant', 'sepia', 'vintage', 'warm', 'cool']
+        && (!('faceFilterId' in data) || data.faceFilterId in ['none', 'smooth', 'blemish', 'contour', 'glow', 'rosy'])
         && data.borderColorId in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
+        && (!('stripFont' in data) || isValidFontDisplay(data.stripFont))
+        && (!('stripFontSize' in data) || data.stripFontSize in ['sm', 'md', 'lg', 'xl'])
         && data.selectedIndices is list
         && data.selectedIndices.size() <= 6
         && (data.selectedIndices.size() == 0 || (data.selectedIndices[0] is int && data.selectedIndices[0] >= 0 && data.selectedIndices[0] <= 8))
@@ -87,8 +89,131 @@ service cloud.firestore {
         && data.videoUrls is list
         && data.videoUrls.size() <= 9
         && (data.videoUrls.size() == 0 || isValidUrl(data.videoUrls[0]))
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
+        && (!('isGuest' in data) || data.isGuest is bool)
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64))
+        && (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSession(data, deviceId, docId) {
+      let requiredKeys = [
+        'id',
+        'deviceId',
+        'eventTitle',
+        'layoutFooterText',
+        'layoutId',
+        'filterId',
+        'borderColorId',
+        'selectedIndices',
+        'photoCount',
+        'videoCount',
+        'finalPhotoUrl',
+        'finalPhotoDownloadUrl',
+        'shareUrl',
+        'photoUrls',
+        'videoUrls',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedKeys = [
+        'id',
+        'deviceId',
+        'ownerUid',
+        'ownerEmail',
+        'isGuest',
+        'expiresAt',
+        'deletedAt',
+        'eventTitle',
+        'layoutFooterText',
+        'layoutId',
+        'filterId',
+        'faceFilterId',
+        'borderColorId',
+        'stripFont',
+        'stripFontSize',
+        'selectedIndices',
+        'photoCount',
+        'videoCount',
+        'finalPhotoUrl',
+        'finalPhotoDownloadUrl',
+        'shareUrl',
+        'photoUrls',
+        'videoUrls',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.deviceId is string
+        && data.deviceId == deviceId
+        && isValidId(data.deviceId)
+        && isValidSessionCore(data, docId);
+    }
+
+    function isValidLegacySession(data, docId) {
+      let requiredKeys = [
+        'id',
+        'eventTitle',
+        'layoutFooterText',
+        'layoutId',
+        'filterId',
+        'borderColorId',
+        'selectedIndices',
+        'photoCount',
+        'videoCount',
+        'finalPhotoUrl',
+        'finalPhotoDownloadUrl',
+        'shareUrl',
+        'photoUrls',
+        'videoUrls',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedKeys = [
+        'id',
+        'deviceId',
+        'ownerUid',
+        'ownerEmail',
+        'isGuest',
+        'expiresAt',
+        'deletedAt',
+        'eventTitle',
+        'layoutFooterText',
+        'layoutId',
+        'filterId',
+        'faceFilterId',
+        'borderColorId',
+        'stripFont',
+        'stripFontSize',
+        'selectedIndices',
+        'photoCount',
+        'videoCount',
+        'finalPhotoUrl',
+        'finalPhotoDownloadUrl',
+        'shareUrl',
+        'photoUrls',
+        'videoUrls',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && isValidSessionCore(data, docId);
+    }
+
+    function isValidDeviceFolder(data, deviceId) {
+      let allowedKeys = ['deviceId', 'label', 'sessionCount', 'lastSeenAt'];
+      return data.keys().hasAll(['deviceId', 'lastSeenAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.deviceId is string
+        && data.deviceId == deviceId
+        && isValidId(data.deviceId)
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && (!('sessionCount' in data) || (data.sessionCount is int && data.sessionCount >= 0 && data.sessionCount <= 100000))
+        && data.lastSeenAt is timestamp;
     }
 
     function isValidAsset(data) {
@@ -155,7 +280,7 @@ service cloud.firestore {
         && isValidHex(theme.accentHover)
         && isValidHex(theme.accentText)
         && isValidHex(theme.darkroomBg)
-        && theme.fontDisplay in ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen']
+        && isValidFontDisplay(theme.fontDisplay)
         && theme.defaultBorderColor in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
         && (!('style' in theme) || (theme.style is string && theme.style.size() <= 32));
     }
@@ -205,44 +330,97 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Shared booth configuration (event kiosk + admin dashboard without sign-in)
+    // Shared booth defaults (event title, timer, layouts, instructions) — Admin writes only
     match /settings/booth {
       allow get: if true;
-      allow create, update: if isValidSettings(incoming());
+      allow create, update: if isAdmin() && isValidSettings(incoming());
     }
 
-    // Photo booth sessions (event kiosk has no sign-in flow; strictly schema-validated)
+    // Per-device folders: ONLY Admin can list all devices!
+    match /devices/{deviceId} {
+      allow get: if isAdmin() || isValidId(deviceId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(deviceId)
+        && isValidDeviceFolder(incoming(), deviceId)
+        && incoming().lastSeenAt == request.time;
+      allow delete: if isAdmin();
+
+      match /sessions/{sessionId} {
+        allow get: if isAdmin() || isValidId(sessionId);
+        // Device queries are strictly scoped to its own deviceId folder; admin can browse any folder
+        allow list: if isAdmin()
+          || (request.query.limit != null && request.query.limit <= 60 && resource.data.deviceId == deviceId);
+        allow create: if isValidId(deviceId)
+          && isValidId(sessionId)
+          && isValidDeviceSession(incoming(), deviceId, sessionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(deviceId)
+          && isValidId(sessionId)
+          && isValidDeviceSession(incoming(), deviceId, sessionId)
+          && incoming().id == existing().id
+          && incoming().deviceId == existing().deviceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'eventTitle',
+                'layoutFooterText',
+                'layoutId',
+                'filterId',
+                'faceFilterId',
+                'borderColorId',
+                'stripFont',
+                'stripFontSize',
+                'selectedIndices',
+                'photoCount',
+                'videoCount',
+                'finalPhotoUrl',
+                'finalPhotoDownloadUrl',
+                'shareUrl',
+                'photoUrls',
+                'videoUrls',
+                'deletedAt',
+                'updatedAt'
+              ])
+              && (!('deletedAt' in incoming()) || incoming().deletedAt == existing().deletedAt || incoming().deletedAt != '')
+            )
+          );
+        allow delete: if isAdmin()
+          || (request.auth != null && existing().ownerUid == request.auth.uid);
+
+        match /assets/{assetId} {
+          allow get: if isValidId(deviceId) && isValidId(sessionId) && isValidAssetId(assetId);
+          allow list: if isValidId(deviceId) && isValidId(sessionId) && request.query.limit != null && request.query.limit <= 30;
+          allow create, update: if isValidId(deviceId)
+            && isValidId(sessionId)
+            && isValidAssetId(assetId)
+            && isValidAsset(incoming())
+            && incoming().updatedAt == request.time;
+          allow delete: if isAdmin()
+            || (request.auth != null && get(/databases/$(database)/documents/devices/$(deviceId)/sessions/$(sessionId)).data.ownerUid == request.auth.uid);
+        }
+      }
+    }
+
+    // Legacy sessions kept for existing QR links, MP4 upgrades, and Admin migration/recovery
     match /sessions/{sessionId} {
       allow get: if isValidId(sessionId);
-      allow list: if request.query.limit != null && request.query.limit <= 100;
+      allow list: if isAdmin() && request.query.limit != null && request.query.limit <= 100;
       allow create: if isValidId(sessionId)
-        && isValidSession(incoming(), sessionId)
+        && isValidLegacySession(incoming(), sessionId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(sessionId)
-        && isValidSession(incoming(), sessionId)
+      allow update: if isAdmin()
+        && isValidId(sessionId)
+        && isValidLegacySession(incoming(), sessionId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'eventTitle',
-          'layoutFooterText',
-          'layoutId',
-          'filterId',
-          'borderColorId',
-          'selectedIndices',
-          'photoCount',
-          'videoCount',
-          'finalPhotoUrl',
-          'finalPhotoDownloadUrl',
-          'shareUrl',
-          'photoUrls',
-          'videoUrls',
-          'updatedAt'
-        ]);
-      allow delete: if isValidId(sessionId);
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
 
-      // Compressed final strip, individual photos, and small clips for cross-device QR downloads on static hosts (Vercel)
       match /assets/{assetId} {
         allow get: if isValidId(sessionId) && isValidAssetId(assetId);
         allow list: if isValidId(sessionId) && request.query.limit != null && request.query.limit <= 30;
@@ -250,7 +428,7 @@ service cloud.firestore {
           && isValidAssetId(assetId)
           && isValidAsset(incoming())
           && incoming().updatedAt == request.time;
-        allow delete: if isValidId(sessionId);
+        allow delete: if isAdmin();
       }
     }
   }

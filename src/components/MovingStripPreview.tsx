@@ -2,13 +2,19 @@ import {useEffect, useRef, useState} from 'react';
 import {
   getBorderColorById,
   getFilterById,
+  getFontSizeMultiplier,
+  getFontStack,
   getLayoutById,
   getStripMetrics,
   splitFooterLines,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
+import {combineCssFilters, getFaceFilterById} from '../lib/faceFilters.ts';
 
 interface MovingStripSlot {
   photoUrl?: string;
@@ -18,10 +24,13 @@ interface MovingStripSlot {
 interface MovingStripPreviewProps {
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
   slots: MovingStripSlot[];
   eventTitle: string;
   footerText: string;
+  fontDisplay?: ThemeFontDisplay | string;
+  fontSizeScale?: FontSizeScale;
   className?: string;
 }
 
@@ -31,17 +40,24 @@ const PREVIEW_FREEZE_MS = 1000;
 export function MovingStripPreview({
   layoutId,
   filterId,
+  faceFilterId = 'none',
   borderColorId,
   slots,
   eventTitle,
   footerText,
+  fontDisplay,
+  fontSizeScale = 'md',
   className = '',
 }: MovingStripPreviewProps) {
   const layout = getLayoutById(layoutId);
   const filter = getFilterById(filterId);
+  const faceFilter = getFaceFilterById(faceFilterId);
+  const combinedFilter = combineCssFilters(filter.cssFilter, faceFilterId);
   const border = getBorderColorById(borderColorId);
   const metrics = getStripMetrics(layout.id);
   const footerLines = splitFooterLines(footerText);
+  const fontScale = getFontSizeMultiplier(fontSizeScale);
+  const titleFontStack = getFontStack(fontDisplay);
 
   const [showShotFreeze, setShowShotFreeze] = useState(false);
   const [flashTick, setFlashTick] = useState(0);
@@ -145,7 +161,7 @@ export function MovingStripPreview({
                   muted
                   playsInline
                   className="h-full w-full object-cover"
-                  style={{filter: filter.cssFilter}}
+                  style={{filter: combinedFilter}}
                 />
               )}
               {slot?.photoUrl && (
@@ -155,7 +171,32 @@ export function MovingStripPreview({
                   className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-100 ${
                     showShotFreeze || !slot.videoUrl ? 'opacity-100' : 'opacity-0'
                   }`}
-                  style={{filter: filter.cssFilter}}
+                  style={{filter: combinedFilter}}
+                />
+              )}
+              {faceFilter.id !== 'none' && faceFilter.tintColor && (faceFilter.tintAlpha ?? 0) > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    backgroundColor: faceFilter.tintColor,
+                    opacity: faceFilter.tintAlpha,
+                    mixBlendMode:
+                      faceFilter.tintBlendMode === 'multiply'
+                        ? 'multiply'
+                        : faceFilter.tintBlendMode === 'screen'
+                          ? 'screen'
+                          : 'soft-light',
+                  }}
+                />
+              )}
+              {faceFilter.id !== 'none' && faceFilter.contourAlpha > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.08) 28%, rgba(28,16,12,${faceFilter.contourAlpha}) 100%)`,
+                  }}
                 />
               )}
               {showShotFreeze && (
@@ -184,10 +225,11 @@ export function MovingStripPreview({
           style={{backgroundColor: border.subTextColor}}
         />
         <p
-          className="w-full truncate font-display font-semibold leading-tight"
+          className="w-full truncate font-semibold leading-tight"
           style={{
             color: border.textColor,
-            fontSize: isVertical ? 'clamp(0.55rem, 1.05vw, 0.85rem)' : 'clamp(0.75rem, 1.3vw, 1.05rem)',
+            fontFamily: titleFontStack,
+            fontSize: `${((isVertical ? 12 : 14) * fontScale).toFixed(1)}px`,
           }}
         >
           {eventTitle.trim() || 'Event Photo Booth'}
@@ -200,9 +242,7 @@ export function MovingStripPreview({
                 className="w-full truncate font-sans font-medium leading-tight"
                 style={{
                   color: border.subTextColor,
-                  fontSize: isVertical
-                    ? 'clamp(0.38rem, 0.55vw, 0.52rem)'
-                    : 'clamp(0.5rem, 0.72vw, 0.65rem)',
+                  fontSize: `${((isVertical ? 7.5 : 9) * fontScale).toFixed(1)}px`,
                 }}
               >
                 {line}

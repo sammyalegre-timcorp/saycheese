@@ -1,87 +1,146 @@
 {
   "entities": {
+    "DeviceFolder": {
+      "title": "DeviceFolder",
+      "description": "Metadata record representing a single photo booth device folder.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Persistent device identifier."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Friendly display name for the device."
+        },
+        "sessionCount": {
+          "type": "number",
+          "description": "Approximate session count recorded under this device."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest activity."
+        }
+      },
+      "required": ["deviceId", "lastSeenAt"]
+    },
     "BoothSessionRecord": {
       "title": "BoothSessionRecord",
-      "description": "Metadata and media download references for a completed event photo booth session.",
+      "description": "Metadata and media references for a completed event photo booth session stored inside a device folder.",
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
           "minLength": 8,
           "maxLength": 48,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique session identifier matching the document ID."
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "isGuest": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "deletedAt": {
+          "type": "string",
+          "maxLength": 64
         },
         "eventTitle": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80,
-          "description": "Event title displayed on the printed strip."
+          "maxLength": 80
         },
         "layoutFooterText": {
           "type": "string",
-          "maxLength": 120,
-          "description": "Subtitle printed below the event title."
+          "maxLength": 240
         },
         "layoutId": {
           "type": "string",
-          "enum": ["strip-3", "strip-4", "grid-4", "grid-6"],
-          "description": "Selected photo layout arrangement."
+          "enum": ["strip-3", "strip-4", "grid-4", "grid-6"]
         },
         "filterId": {
           "type": "string",
-          "enum": ["original", "bw", "vibrant", "sepia", "vintage", "warm", "cool"],
-          "description": "Selected photo filter."
+          "enum": ["original", "bw", "vibrant", "sepia", "vintage", "warm", "cool"]
+        },
+        "faceFilterId": {
+          "type": "string",
+          "enum": ["none", "smooth", "blemish", "contour", "glow", "rosy"]
         },
         "borderColorId": {
           "type": "string",
-          "enum": ["black", "white", "pink", "red", "blue", "purple", "yellow", "green", "brown", "gray"],
-          "description": "Selected border color."
+          "enum": ["black", "white", "pink", "red", "blue", "purple", "yellow", "green", "brown", "gray"]
+        },
+        "stripFont": {
+          "type": "string",
+          "enum": [
+            "Fraunces",
+            "Playfair Display",
+            "Cormorant Garamond",
+            "Outfit",
+            "Bricolage Grotesque",
+            "DM Sans",
+            "Fredoka",
+            "Silkscreen"
+          ]
+        },
+        "stripFontSize": {
+          "type": "string",
+          "enum": ["sm", "md", "lg", "xl"]
         },
         "selectedIndices": {
-          "type": "array",
-          "description": "Indices of shots chosen for the strip (max 6 integers 0..8)."
+          "type": "array"
         },
         "photoCount": {
-          "type": "number",
-          "description": "Number of captured photos uploaded (0..9)."
+          "type": "number"
         },
         "videoCount": {
-          "type": "number",
-          "description": "Number of captured countdown video clips uploaded (0..9)."
+          "type": "number"
         },
         "finalPhotoUrl": {
           "type": "string",
-          "maxLength": 512,
-          "description": "Relative or absolute URL to view the final edited photo strip."
+          "maxLength": 512
         },
         "finalPhotoDownloadUrl": {
           "type": "string",
-          "maxLength": 512,
-          "description": "Relative or absolute URL to download the final edited photo strip."
+          "maxLength": 512
         },
         "shareUrl": {
           "type": "string",
-          "maxLength": 512,
-          "description": "Unique QR code share link for the session."
+          "maxLength": 512
         },
         "photoUrls": {
-          "type": "array",
-          "description": "Bounded list (max 9) of URLs to original photos."
+          "type": "array"
         },
         "videoUrls": {
-          "type": "array",
-          "description": "Bounded list (max 9) of URLs to countdown video clips."
+          "type": "array"
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server last-updated timestamp."
+          "format": "date-time"
         }
       },
       "required": [
@@ -105,9 +164,17 @@
     }
   },
   "firestore": {
+    "/devices/{deviceId}": {
+      "schema": {"$ref": "#/entities/DeviceFolder"},
+      "description": "Device folder records isolating sessions per device; only admin can list all device folders."
+    },
+    "/devices/{deviceId}/sessions/{sessionId}": {
+      "schema": {"$ref": "#/entities/BoothSessionRecord"},
+      "description": "Photo booth sessions scoped to a device folder with Gmail ownership and 7-day guest retention metadata."
+    },
     "/sessions/{sessionId}": {
       "schema": {"$ref": "#/entities/BoothSessionRecord"},
-      "description": "Captured photo booth sessions stored with metadata and media URLs (no binary blobs)."
+      "description": "Legacy session collection retained for existing QR links, MP4 conversion, and admin recovery."
     }
   }
 }

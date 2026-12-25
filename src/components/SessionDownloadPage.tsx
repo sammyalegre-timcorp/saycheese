@@ -9,18 +9,24 @@ import {
   Loader2,
   Printer,
   QrCode,
+  Sparkles,
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
 import {fetchBoothSession} from '../lib/api.ts';
+import {saveSessionAssetToFirestore} from '../lib/firebaseSessions.ts';
+import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
+import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
 import type {BoothSession, BoothTheme} from '../shared/types.ts';
 import {ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface SessionDownloadPageProps {
   sessionId: string;
+  hintDeviceId?: string;
   brandName: string;
   theme?: BoothTheme;
-  onGoHome: () => void;
+  backLabel?: string;
+  onBack: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -31,26 +37,31 @@ function formatBytes(bytes: number): string {
 
 export function SessionDownloadPage({
   sessionId,
+  hintDeviceId,
   brandName,
   theme,
-  onGoHome,
+  backLabel = 'Back',
+  onBack,
 }: SessionDownloadPageProps) {
   const [session, setSession] = useState<BoothSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [convertingMp4, setConvertingMp4] = useState(false);
+  const [convertNotice, setConvertNotice] = useState('');
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
+    setConvertNotice('');
 
-    fetchBoothSession(sessionId)
+    fetchBoothSession(sessionId, hintDeviceId)
       .then(async (data) => {
         if (!active) return;
         setSession(data);
-        const shareUrl = data.shareUrl || buildSessionShareUrl(data.id);
+        const shareUrl = data.shareUrl || buildSessionShareUrl(data.id, data.deviceId || hintDeviceId);
         const qr = data.qrDataUrl || (await generateQrDataUrl(shareUrl));
         if (active) setQrDataUrl(qr);
       })
@@ -70,10 +81,69 @@ export function SessionDownloadPage({
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [sessionId, hintDeviceId]);
+
+  const isWebm = Boolean(
+    session?.finalVideo?.url &&
+      ((session.finalVideo.mimeType || '').toLowerCase().includes('webm') ||
+        (session.finalVideo.filename || '').toLowerCase().endsWith('.webm'))
+  );
+
+  const handleConvertToMp4 = async () => {
+    if (!session?.finalVideo?.url || convertingMp4) return;
+    setConvertingMp4(true);
+    setConvertNotice('');
+    try {
+      const mp4 = await transcodeVideoUrlToMp4(session.finalVideo.url);
+      const blobUrl = URL.createObjectURL(mp4.blob);
+      const devId = session.deviceId && session.deviceId !== 'legacy' ? session.deviceId : undefined;
+      await saveLocalMedia({
+        sessionId: session.id,
+        deviceId: devId,
+        kind: 'final-video',
+        filename: 'final-video.mp4',
+        blob: mp4.blob,
+        durationMs: mp4.durationMs,
+      });
+      await saveSessionAssetToFirestore({
+        sessionId: session.id,
+        deviceId: devId,
+        isLegacy: !devId,
+        kind: 'final-video',
+        filename: 'final-video.mp4',
+        blob: mp4.blob,
+        durationMs: mp4.durationMs,
+      });
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              finalVideo: {
+                filename: 'final-video.mp4',
+                mimeType: 'video/mp4',
+                size: mp4.blob.size,
+                durationMs: mp4.durationMs,
+                url: blobUrl,
+                downloadUrl: blobUrl,
+              },
+            }
+          : prev
+      );
+      setConvertNotice('Video upgraded to sendable MP4 format!');
+    } catch (err) {
+      setConvertNotice(
+        err instanceof Error
+          ? err.message
+          : 'Could not convert this video to MP4 in this browser.'
+      );
+    } finally {
+      setConvertingMp4(false);
+    }
+  };
 
   const handleCopyLink = async () => {
-    const shareUrl = session?.shareUrl || buildSessionShareUrl(sessionId);
+    const shareUrl =
+      session?.shareUrl || buildSessionShareUrl(sessionId, session?.deviceId || hintDeviceId);
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
@@ -85,7 +155,7 @@ export function SessionDownloadPage({
 
   if (loading) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--theme-canvas)] px-6 text-center text-[var(--theme-ink)]">
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-3 bg-[var(--theme-canvas)] px-6 text-center text-[var(--theme-ink)]">
         <Loader2 className="h-8 w-8 animate-spin text-[var(--theme-accent)]" />
         <p className="font-display text-xl font-semibold">
           Loading your photo strips...
@@ -96,7 +166,7 @@ export function SessionDownloadPage({
 
   if (error || !session) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[var(--theme-canvas)] px-6 text-center text-[var(--theme-ink)]">
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 bg-[var(--theme-canvas)] px-6 text-center text-[var(--theme-ink)]">
         <AlertCircle className="h-10 w-10 text-[var(--theme-accent)]" />
         <h1 className="font-display text-2xl font-semibold">
           Session unavailable
@@ -106,11 +176,11 @@ export function SessionDownloadPage({
         </p>
         <button
           type="button"
-          onClick={onGoHome}
+          onClick={onBack}
           className="mt-2 inline-flex min-h-[48px] items-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 py-3 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)]"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Back to Photo Booth</span>
+          <span>{backLabel}</span>
         </button>
       </div>
     );
@@ -136,7 +206,7 @@ export function SessionDownloadPage({
     (session.finalVideo?.mimeType || '').toLowerCase().includes('mp4');
   const videoExt = isMp4 ? 'mp4' : 'webm';
   const videoDownloadName = `${slugTitle}-${session.id}-video.${videoExt}`;
-  const shareUrl = session.shareUrl || buildSessionShareUrl(session.id);
+  const shareUrl = session.shareUrl || buildSessionShareUrl(session.id, session.deviceId || hintDeviceId);
 
   return (
     <>
@@ -148,34 +218,49 @@ export function SessionDownloadPage({
           />
         </div>
       )}
-      <div className="no-print min-h-screen bg-transparent text-[var(--theme-ink)]">
-        <header className="mx-auto flex max-w-5xl items-center justify-between gap-4 border-b border-[var(--theme-hairline)] px-5 py-4 md:px-8">
-          <button
-            type="button"
-            onClick={onGoHome}
-            className="inline-flex items-center gap-2 font-display text-lg font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0 hover:text-[var(--theme-accent)]"
-          >
-            <ThemeEmblem theme={theme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
-            <span>{brandName}</span>
-          </button>
+      <div className="no-print min-h-[100dvh] bg-transparent text-[var(--theme-ink)]">
+        <header className="mx-auto flex max-w-5xl items-center justify-between gap-3 border-b border-[var(--theme-hairline)] px-4 py-3 md:px-8 md:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap shrink-0 sm:text-sm"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>{backLabel}</span>
+            </button>
+            <span className="hidden items-center gap-2 font-display text-lg font-semibold tracking-tight text-[var(--theme-ink)] sm:inline-flex">
+              <ThemeEmblem theme={theme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
+              <span>{brandName}</span>
+            </span>
+          </div>
           <span className="truncate text-xs font-medium text-[var(--theme-ink-muted)]">
             {formattedDate}
           </span>
         </header>
 
-        <main className="mx-auto max-w-5xl px-5 pb-16 pt-6 md:px-8">
-          <div>
-            <h1 className="font-display text-[clamp(1.85rem,3.6vw,2.75rem)] font-semibold leading-tight tracking-tight text-[var(--theme-ink)]">
-              {session.eventTitle}
-            </h1>
-            <p className="mt-1.5 text-sm text-[var(--theme-ink-muted)] md:text-base">
-              Save your finished photo strip and moving video strip featuring your chosen shots.
-            </p>
+        <main className="mx-auto max-w-5xl px-4 pb-16 pt-5 md:px-8 md:pt-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="font-display text-[clamp(1.7rem,3.4vw,2.5rem)] font-semibold leading-tight tracking-tight text-[var(--theme-ink)]">
+                {session.eventTitle}
+              </h1>
+              <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
+                Preview, print, and download your photo strip and moving video strip.
+              </p>
+            </div>
+            <span className="rounded-full border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1 text-xs font-medium text-[var(--theme-ink-muted)]">
+              {session.isGuest
+                ? `Guest${session.expiresAt ? ` · expires ${new Date(session.expiresAt).toLocaleDateString()}` : ' · 7-day retention'}`
+                : session.ownerEmail
+                  ? `Saved · ${session.ownerEmail}`
+                  : 'Saved session'}
+            </span>
           </div>
 
           <div className="mt-6 grid gap-6 md:grid-cols-2">
-            {/* 1. Static Photo Strip */}
-            <section className="flex flex-col justify-between gap-5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:p-6">
+            {/* 1. Actual Photo Strip Preview */}
+            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:p-6">
               <div>
                 <div className="flex items-center gap-2">
                   <ImageIcon className="h-5 w-5 text-[var(--theme-ink)]" />
@@ -211,7 +296,7 @@ export function SessionDownloadPage({
                   <a
                     href={session.finalPhoto.downloadUrl || session.finalPhoto.url}
                     download={photoDownloadName}
-                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--theme-ink)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-surface)] transition-opacity hover:opacity-90 whitespace-nowrap"
+                    className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--theme-ink)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-surface)] transition-opacity hover:opacity-90 whitespace-nowrap"
                   >
                     <Download className="h-4 w-4" />
                     <span>Download Photo Strip</span>
@@ -219,7 +304,7 @@ export function SessionDownloadPage({
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap"
+                    className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap"
                   >
                     <Printer className="h-4 w-4" />
                     <span>Print</span>
@@ -229,16 +314,29 @@ export function SessionDownloadPage({
             </section>
 
             {/* 2. Moving Video Photo Strip */}
-            <section className="flex flex-col justify-between gap-5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:p-6">
+            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:p-6">
               <div>
-                <div className="flex items-center gap-2">
-                  <Film className="h-5 w-5 text-[var(--theme-accent)]" />
-                  <h2 className="font-display text-xl font-semibold text-[var(--theme-ink)]">
-                    Moving Video Strip
-                  </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Film className="h-5 w-5 text-[var(--theme-accent)]" />
+                    <h2 className="font-display text-xl font-semibold text-[var(--theme-ink)]">
+                      Moving Video Strip
+                    </h2>
+                  </div>
+                  {session.finalVideo?.url && (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                        isMp4
+                          ? 'bg-emerald-500/15 text-emerald-700'
+                          : 'bg-amber-500/20 text-amber-800'
+                      }`}
+                    >
+                      {isMp4 ? 'MP4 Ready' : 'WebM · Convert'}
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 text-xs text-[var(--theme-ink-muted)]">
-                  Animated photo strip built from the videos of your chosen pictures
+                  GIF-like clip leading smoothly into your captured photos
                   {session.finalVideo && session.finalVideo.size > 0
                     ? ` · ${formatBytes(session.finalVideo.size)}`
                     : ''}
@@ -261,31 +359,58 @@ export function SessionDownloadPage({
                   />
                 ) : (
                   <div className="text-center text-sm text-[var(--theme-ink-muted)]">
-                    <p>Moving video strip is still processing.</p>
-                    <p className="mt-1 text-xs">Refresh this page in a few seconds.</p>
+                    <p>No moving video clip was saved for this session.</p>
                   </div>
                 )}
               </div>
 
-              {session.finalVideo?.url ? (
-                <a
-                  href={session.finalVideo.downloadUrl || session.finalVideo.url}
-                  download={videoDownloadName}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] whitespace-nowrap"
-                >
-                  <Download className="h-4 w-4" />
-                  <span>Download Video Strip</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-ink-muted)] whitespace-nowrap"
-                >
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Preparing video strip...</span>
-                </button>
-              )}
+              <div className="flex flex-col gap-2">
+                {isWebm && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConvertToMp4()}
+                    disabled={convertingMp4}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/15 px-4 py-2 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-500/25 disabled:opacity-60"
+                  >
+                    {convertingMp4 ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Converting to sendable MP4...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-4 w-4" />
+                        <span>Convert to MP4 (Sendable Format)</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {convertNotice && (
+                  <p className="text-center text-xs font-medium text-[var(--theme-accent)]">
+                    {convertNotice}
+                  </p>
+                )}
+
+                {session.finalVideo?.url ? (
+                  <a
+                    href={session.finalVideo.downloadUrl || session.finalVideo.url}
+                    download={videoDownloadName}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] whitespace-nowrap"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>Download Video ({videoExt.toUpperCase()})</span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-ink-muted)] opacity-60"
+                  >
+                    <span>Video Unavailable</span>
+                  </button>
+                )}
+              </div>
             </section>
           </div>
 

@@ -1,11 +1,15 @@
 import QRCode from 'qrcode';
 
-export function buildSessionShareUrl(sessionId: string): string {
+export function buildSessionShareUrl(sessionId: string, deviceId?: string): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'http://localhost:3000';
-  return `${origin}/session/${encodeURIComponent(sessionId)}`;
+  const base = `${origin}/session/${encodeURIComponent(sessionId)}`;
+  if (deviceId && deviceId !== 'legacy') {
+    return `${base}?d=${encodeURIComponent(deviceId)}`;
+  }
+  return base;
 }
 
 export async function generateQrDataUrl(url: string): Promise<string> {

@@ -1,21 +1,30 @@
 import {
   getBorderColorById,
   getFilterById,
+  getFontSizeMultiplier,
+  getFontStack,
   getLayoutById,
   getStripMetrics,
   splitFooterLines,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
+import {combineCssFilters, getFaceFilterById} from '../lib/faceFilters.ts';
 
 interface PhotoStripPreviewProps {
   layoutId: LayoutId;
   filterId?: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId?: BorderColorId;
   images?: (string | undefined)[];
   eventTitle?: string;
   footerText?: string;
+  fontDisplay?: ThemeFontDisplay | string;
+  fontSizeScale?: FontSizeScale;
   compact?: boolean;
   onRemoveSlot?: (slotIndex: number) => void;
 }
@@ -28,18 +37,25 @@ interface PhotoStripPreviewProps {
 export function PhotoStripPreview({
   layoutId,
   filterId = 'original',
+  faceFilterId = 'none',
   borderColorId = 'white',
   images = [],
   eventTitle = 'Event Photo Booth',
   footerText = '',
+  fontDisplay,
+  fontSizeScale = 'md',
   compact = false,
   onRemoveSlot,
 }: PhotoStripPreviewProps) {
   const layout = getLayoutById(layoutId);
   const filter = getFilterById(filterId);
+  const faceFilter = getFaceFilterById(faceFilterId);
+  const combinedFilter = combineCssFilters(filter.cssFilter, faceFilterId);
   const border = getBorderColorById(borderColorId);
   const metrics = getStripMetrics(layout.id);
   const footerLines = splitFooterLines(footerText);
+  const fontScale = getFontSizeMultiplier(fontSizeScale);
+  const titleFontStack = getFontStack(fontDisplay);
 
   const ratioWH = layout.canvasWidth / layout.canvasHeight;
   const ratioHW = layout.canvasHeight / layout.canvasWidth;
@@ -110,8 +126,33 @@ export function PhotoStripPreview({
                     alt={`Layout slot ${slotIdx + 1}`}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover transition-[filter] duration-200"
-                    style={{filter: filter.cssFilter}}
+                    style={{filter: combinedFilter}}
                   />
+                  {faceFilter.id !== 'none' && faceFilter.tintColor && (faceFilter.tintAlpha ?? 0) > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        backgroundColor: faceFilter.tintColor,
+                        opacity: faceFilter.tintAlpha,
+                        mixBlendMode:
+                          faceFilter.tintBlendMode === 'multiply'
+                            ? 'multiply'
+                            : faceFilter.tintBlendMode === 'screen'
+                              ? 'screen'
+                              : 'soft-light',
+                      }}
+                    />
+                  )}
+                  {faceFilter.id !== 'none' && faceFilter.contourAlpha > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.08) 28%, rgba(28,16,12,${faceFilter.contourAlpha}) 100%)`,
+                      }}
+                    />
+                  )}
                   {onRemoveSlot && !compact && (
                     <button
                       type="button"
@@ -155,10 +196,14 @@ export function PhotoStripPreview({
           style={{backgroundColor: border.subTextColor}}
         />
         <p
-          className={`w-full truncate font-display font-semibold leading-tight tracking-tight ${
-            compact ? 'text-[7px]' : layout.cols === 1 ? 'text-[13px]' : 'text-[15px]'
-          }`}
-          style={{color: border.textColor}}
+          className="w-full truncate font-semibold leading-tight tracking-tight"
+          style={{
+            color: border.textColor,
+            fontFamily: titleFontStack,
+            fontSize: compact
+              ? `${(7 * fontScale).toFixed(1)}px`
+              : `${((layout.cols === 1 ? 13 : 15) * fontScale).toFixed(1)}px`,
+          }}
         >
           {eventTitle || 'Event Photo Booth'}
         </p>
@@ -167,8 +212,11 @@ export function PhotoStripPreview({
             {footerLines.map((line, idx) => (
               <p
                 key={idx}
-                className="w-full truncate text-[9px] font-medium leading-tight tracking-wide"
-                style={{color: border.subTextColor}}
+                className="w-full truncate font-medium leading-tight tracking-wide"
+                style={{
+                  color: border.subTextColor,
+                  fontSize: `${(9 * fontScale).toFixed(1)}px`,
+                }}
               >
                 {line}
               </p>

@@ -3,16 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {onAuthStateChanged, signOut} from 'firebase/auth';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AdminPage} from './components/AdminPage.tsx';
-import {BoothPinGate} from './components/BoothPinGate.tsx';
 import {CapturePage, type CapturedShot} from './components/CapturePage.tsx';
+import {DeviceGalleryModal} from './components/DeviceGalleryModal.tsx';
 import {EditPhotosPage} from './components/EditPhotosPage.tsx';
 import {LayoutSelectPage} from './components/LayoutSelectPage.tsx';
+import {OfflineIndicator} from './components/OfflineIndicator.tsx';
 import {OutputPage} from './components/OutputPage.tsx';
 import {SelectPhotosPage} from './components/SelectPhotosPage.tsx';
 import {SessionDownloadPage} from './components/SessionDownloadPage.tsx';
 import {ThemeBackdrop} from './components/ThemeBackdrop.tsx';
+import {UserEntryGate} from './components/UserEntryGate.tsx';
 import {WelcomePage} from './components/WelcomePage.tsx';
 import {
   createBoothSession,
@@ -22,7 +25,17 @@ import {
   uploadSessionMedia,
   type ApiError,
 } from './lib/api.ts';
-import {testFirestoreConnection} from './lib/firebase.ts';
+import {
+  clearDevicePreset,
+  clearGuestEntry,
+  getOrCreateDeviceId,
+  loadDevicePreset,
+  loadGuestEntry,
+  saveDevicePreset,
+  saveGuestEntry,
+  type DevicePreset,
+} from './lib/deviceIdentity.ts';
+import {auth, testFirestoreConnection} from './lib/firebase.ts';
 import {
   saveSessionAssetToFirestore,
   saveSessionToFirestore,
@@ -35,57 +48,51 @@ import {
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
+  getFontStack,
   getLayoutById,
-  isBoothPinActive,
   resolveThemeStyle,
   type BoothSession,
   type BoothSettings,
   type BoothTheme,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from './shared/types.ts';
 
 type BoothStep = 'welcome' | 'layout' | 'capture' | 'select' | 'edit' | 'output';
+type SessionReturnTarget = 'welcome' | 'admin' | 'gallery';
 
 type AppRoute =
   | {kind: 'booth'}
   | {kind: 'admin'}
-  | {kind: 'session'; sessionId: string};
+  | {kind: 'session'; sessionId: string; deviceId?: string};
 
-function parseRoute(pathname: string): AppRoute {
+function parseRoute(pathname: string, search = ''): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/admin') {
     return {kind: 'admin'};
   }
   const sessionMatch = clean.match(/^\/session\/([a-zA-Z0-9_-]{8,48})$/);
   if (sessionMatch) {
-    return {kind: 'session', sessionId: decodeURIComponent(sessionMatch[1])};
+    let deviceId: string | undefined;
+    try {
+      const params = new URLSearchParams(search);
+      const d = params.get('d');
+      if (d && /^[a-zA-Z0-9_-]{4,48}$/.test(d)) {
+        deviceId = d;
+      }
+    } catch {
+      // Ignore URLSearchParams errors
+    }
+    return {kind: 'session', sessionId: decodeURIComponent(sessionMatch[1]), deviceId};
   }
   return {kind: 'booth'};
 }
 
-function getFontStack(font: BoothTheme['fontDisplay']): string {
-  switch (font) {
-    case 'Playfair Display':
-      return '"Playfair Display", Georgia, serif';
-    case 'Outfit':
-      return '"Outfit", system-ui, sans-serif';
-    case 'Bricolage Grotesque':
-      return '"Bricolage Grotesque", system-ui, sans-serif';
-    case 'DM Sans':
-      return '"DM Sans", system-ui, sans-serif';
-    case 'Fredoka':
-      return '"Fredoka", system-ui, sans-serif';
-    case 'Silkscreen':
-      return '"Silkscreen", ui-monospace, monospace';
-    case 'Fraunces':
-    default:
-      return '"Fraunces", Georgia, serif';
-  }
-}
-
-export function applyThemeToDocument(theme: BoothTheme): void {
+export function applyThemeToDocument(theme: BoothTheme, fontOverride?: ThemeFontDisplay): void {
   const root = document.documentElement.style;
   root.setProperty('--theme-canvas', theme.canvas);
   root.setProperty('--theme-surface', theme.surface);
@@ -97,32 +104,41 @@ export function applyThemeToDocument(theme: BoothTheme): void {
   root.setProperty('--theme-accent-hover', theme.accentHover);
   root.setProperty('--theme-accent-text', theme.accentText);
   root.setProperty('--theme-darkroom', theme.darkroomBg);
-  root.setProperty('--theme-font-display', getFontStack(theme.fontDisplay));
+  root.setProperty('--theme-font-display', getFontStack(fontOverride || theme.fontDisplay));
   document.documentElement.dataset.themeStyle = resolveThemeStyle(theme);
 }
 
 export default function App() {
+  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
+  const deviceId = deviceIdRef.current;
+
   const [route, setRoute] = useState<AppRoute>(() =>
-    parseRoute(window.location.pathname)
+    parseRoute(window.location.pathname, window.location.search)
   );
   const [settings, setSettings] = useState<BoothSettings>(DEFAULT_SETTINGS);
-  const [previewTheme, setPreviewTheme] = useState<BoothTheme | null>(null);
-  const [unlockedPin, setUnlockedPin] = useState<string>(() => {
-    try {
-      return sessionStorage.getItem('sammys-booth-unlocked-pin') || '';
-    } catch {
-      return '';
-    }
-  });
+  const [devicePreset, setDevicePreset] = useState<DevicePreset | null>(() =>
+    loadDevicePreset(deviceId)
+  );
+  const [authUser, setAuthUser] = useState<{uid: string; email: string; displayName: string} | null>(null);
+  const [guestEntered, setGuestEntered] = useState<boolean>(() => Boolean(loadGuestEntry()));
+  const [showGallery, setShowGallery] = useState<boolean>(false);
+  const [sessionReturnTarget, setSessionReturnTarget] = useState<SessionReturnTarget>('welcome');
 
   const [step, setStep] = useState<BoothStep>('welcome');
   const [selectedLayout, setSelectedLayout] = useState<LayoutId | null>(null);
   const [shots, setShots] = useState<CapturedShot[]>([]);
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [filterId, setFilterId] = useState<FilterId>('original');
+  const [faceFilterId, setFaceFilterId] = useState<FaceFilterId>('none');
   const [borderColorId, setBorderColorId] = useState<BorderColorId>(
     DEFAULT_THEME.defaultBorderColor
   );
+
+  // Per-strip customizable text, font & size on the Edit Photos page
+  const [stripTitle, setStripTitle] = useState<string>('');
+  const [stripFooterText, setStripFooterText] = useState<string>('');
+  const [stripFont, setStripFont] = useState<ThemeFontDisplay>('Fraunces');
+  const [stripFontSize, setStripFontSize] = useState<FontSizeScale>('md');
 
   const [session, setSession] = useState<BoothSession | null>(null);
   const [finalImageDataUrl, setFinalImageDataUrl] = useState<string>('');
@@ -132,7 +148,6 @@ export default function App() {
   const [videoEncodeError, setVideoEncodeError] = useState<string>('');
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string>('');
-  const [uploadingCount, setUploadingCount] = useState<number>(0);
 
   const sessionPromiseRef = useRef<Promise<BoothSession> | null>(null);
   const activeShotsRef = useRef<CapturedShot[]>([]);
@@ -144,33 +159,55 @@ export default function App() {
     result: RenderedVideoStrip | null;
   } | null>(null);
 
+  const effectiveBrandName = devicePreset?.brandName || settings.brandName || "Sammy's";
+  const effectiveTheme = devicePreset?.theme || settings.theme || DEFAULT_THEME;
+  const effectiveFontDisplay: ThemeFontDisplay =
+    devicePreset?.fontDisplay || effectiveTheme.fontDisplay || 'Fraunces';
+  const effectiveFontSize: FontSizeScale = devicePreset?.fontSizeScale || 'md';
+  const effectiveIsGuest = !authUser && guestEntered;
+
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
-    setRoute(parseRoute(path));
+    const url = new URL(path, window.location.origin);
+    setRoute(parseRoute(url.pathname, url.search));
     window.scrollTo({top: 0, behavior: 'instant'});
   }, []);
 
   useEffect(() => {
-    const onPopState = () => setRoute(parseRoute(window.location.pathname));
+    const onPopState = () => setRoute(parseRoute(window.location.pathname, window.location.search));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   useEffect(() => {
-    applyThemeToDocument(previewTheme || settings.theme || DEFAULT_THEME);
-  }, [previewTheme, settings.theme]);
+    const unsub = onAuthStateChanged(auth, (u) => {
+      if (u) {
+        setAuthUser({
+          uid: u.uid,
+          email: u.email || '',
+          displayName: u.displayName || u.email || 'User',
+        });
+      } else {
+        setAuthUser(null);
+      }
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
-    const brand = (settings.brandName || "Sammy's").trim();
-    document.title = `${brand} — Event Photo Booth`;
-  }, [settings.brandName]);
+    applyThemeToDocument(effectiveTheme, effectiveFontDisplay);
+  }, [effectiveTheme, effectiveFontDisplay]);
+
+  useEffect(() => {
+    document.title = `${effectiveBrandName} — Event Photo Booth`;
+  }, [effectiveBrandName]);
 
   const refreshSettings = useCallback(async () => {
     try {
       const latest = await fetchBoothSettings();
       setSettings(latest);
     } catch {
-      // Keep default/previous settings if offline
+      // Keep default/previous settings when offline
     }
   }, []);
 
@@ -178,6 +215,32 @@ export default function App() {
     void refreshSettings();
     void testFirestoreConnection();
   }, [refreshSettings]);
+
+  const handleSaveDevicePreset = useCallback(
+    (patch: {
+      brandName?: string;
+      theme?: BoothTheme;
+      fontDisplay?: ThemeFontDisplay;
+      fontSizeScale?: FontSizeScale;
+    }) => {
+      const saved = saveDevicePreset(patch, deviceId);
+      setDevicePreset(saved);
+    },
+    [deviceId]
+  );
+
+  const handleResetDevicePreset = useCallback(() => {
+    clearDevicePreset(deviceId);
+    setDevicePreset(null);
+  }, [deviceId]);
+
+  const handleSwitchAccount = useCallback(() => {
+    clearGuestEntry();
+    setGuestEntered(false);
+    if (auth.currentUser) {
+      void signOut(auth);
+    }
+  }, []);
 
   const cleanupShots = useCallback(() => {
     for (const s of activeShotsRef.current) {
@@ -193,6 +256,13 @@ export default function App() {
     }
   }, []);
 
+  const seedStripDefaults = useCallback(() => {
+    setStripTitle(effectiveBrandName || settings.eventTitle);
+    setStripFooterText(settings.layoutFooterText || '');
+    setStripFont(effectiveFontDisplay);
+    setStripFontSize(effectiveFontSize);
+  }, [effectiveBrandName, settings.eventTitle, settings.layoutFooterText, effectiveFontDisplay, effectiveFontSize]);
+
   const resetToWelcome = useCallback(() => {
     cancelVideoPreRender();
     cleanupShots();
@@ -204,7 +274,8 @@ export default function App() {
     setSelectedIndices([]);
     setSelectedLayout(null);
     setFilterId('original');
-    setBorderColorId(settings.theme?.defaultBorderColor || 'white');
+    setFaceFilterId('none');
+    setBorderColorId(effectiveTheme.defaultBorderColor || 'white');
     setSession(null);
     sessionPromiseRef.current = null;
     setFinalImageDataUrl('');
@@ -213,28 +284,39 @@ export default function App() {
     setIsEncodingVideo(false);
     setVideoEncodeError('');
     setExportError('');
-    setUploadingCount(0);
     setStep('welcome');
     void refreshSettings();
-  }, [cancelVideoPreRender, cleanupShots, refreshSettings, settings.theme?.defaultBorderColor]);
+  }, [cancelVideoPreRender, cleanupShots, refreshSettings, effectiveTheme.defaultBorderColor]);
 
   const buildVideoCacheKey = useCallback(
-    (layoutId: LayoutId, fId: FilterId, bId: BorderColorId, indices: number[]) =>
-      [
-        layoutId,
-        fId,
-        bId,
-        indices.join(','),
-        settings.eventTitle.trim(),
-        settings.layoutFooterText.trim(),
-        settings.theme?.fontDisplay || 'Fraunces',
-      ].join('|'),
-    [settings.eventTitle, settings.layoutFooterText, settings.theme?.fontDisplay]
+    (
+      layoutId: LayoutId,
+      fId: FilterId,
+      ffId: FaceFilterId,
+      bId: BorderColorId,
+      indices: number[],
+      title: string,
+      footer: string,
+      font: ThemeFontDisplay,
+      fontSize: FontSizeScale
+    ) =>
+      [layoutId, fId, ffId, bId, indices.join(','), title.trim(), footer.trim(), font, fontSize].join('|'),
+    []
   );
 
   const startVideoRenderFor = useCallback(
-    (layoutId: LayoutId, fId: FilterId, bId: BorderColorId, indices: number[]) => {
-      const key = buildVideoCacheKey(layoutId, fId, bId, indices);
+    (
+      layoutId: LayoutId,
+      fId: FilterId,
+      ffId: FaceFilterId,
+      bId: BorderColorId,
+      indices: number[],
+      title: string,
+      footer: string,
+      font: ThemeFontDisplay,
+      fontSize: FontSizeScale
+    ) => {
+      const key = buildVideoCacheKey(layoutId, fId, ffId, bId, indices, title, footer, font, fontSize);
       const existing = videoPreRenderRef.current;
       if (existing && existing.key === key && !existing.controller.signal.aborted) {
         return existing;
@@ -263,11 +345,13 @@ export default function App() {
         promise: renderVideoStrip({
           layoutId,
           filterId: fId,
+          faceFilterId: ffId,
           borderColorId: bId,
           slots: chosenSlots,
-          eventTitle: settings.eventTitle,
-          footerText: settings.layoutFooterText,
-          fontDisplay: settings.theme?.fontDisplay || 'Fraunces',
+          eventTitle: title,
+          footerText: footer,
+          fontDisplay: font,
+          fontSizeScale: fontSize,
           signal: controller.signal,
         }),
       };
@@ -278,39 +362,45 @@ export default function App() {
         }
         return rendered;
       });
-
-      // Avoid unhandled rejection warning if user changes filter before Finish & Save
       entry.promise.catch(() => {});
       videoPreRenderRef.current = entry;
       return entry;
     },
-    [
-      buildVideoCacheKey,
-      cancelVideoPreRender,
-      settings.eventTitle,
-      settings.layoutFooterText,
-      settings.theme?.fontDisplay,
-      shots,
-    ]
+    [buildVideoCacheKey, cancelVideoPreRender, shots]
   );
 
-  // Pre-render the moving video strip silently while the guest previews options on Edit Photos
+  // Pre-render the moving video strip silently while guest previews edits
   useEffect(() => {
-    if (step !== 'edit' || selectedIndices.length === 0) {
-      return;
-    }
+    if (step !== 'edit' || selectedIndices.length === 0) return;
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+    const resolvedTitle = stripTitle.trim() || effectiveBrandName;
     const timer = window.setTimeout(() => {
-      startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
-    }, 220);
+      startVideoRenderFor(
+        layoutId,
+        filterId,
+        faceFilterId,
+        borderColorId,
+        selectedIndices,
+        resolvedTitle,
+        stripFooterText,
+        stripFont,
+        stripFontSize
+      );
+    }, 320);
     return () => window.clearTimeout(timer);
   }, [
     step,
     selectedLayout,
     settings.enabledLayouts,
     filterId,
+    faceFilterId,
     borderColorId,
     selectedIndices,
+    stripTitle,
+    stripFooterText,
+    stripFont,
+    stripFontSize,
+    effectiveBrandName,
     startVideoRenderFor,
   ]);
 
@@ -325,7 +415,6 @@ export default function App() {
       setFinalVideoUrl(localUrl);
       setFinalVideoFilename(filename);
       setVideoEncodeError('');
-      // Unlock Download Video IMMEDIATELY — do not make the guest wait for background uploads
       setIsEncodingVideo(false);
 
       setSession((prev) => {
@@ -343,11 +432,11 @@ export default function App() {
         };
       });
 
-      // Upload moving video strip to server + Firestore silently in the background for QR sharing
       void (async () => {
         const [uploadRes] = await Promise.all([
           uploadSessionMedia({
             sessionId: targetSessionId,
+            deviceId,
             kind: 'final-video',
             blob: rendered.blob,
             filename,
@@ -355,6 +444,7 @@ export default function App() {
           }).catch(() => null),
           saveSessionAssetToFirestore({
             sessionId: targetSessionId,
+            deviceId,
             kind: 'final-video',
             filename,
             blob: rendered.blob,
@@ -382,16 +472,16 @@ export default function App() {
         }
       })();
     },
-    []
+    [deviceId]
   );
 
-  // Upload captured shots to local server / IndexedDB for backup (only chosen strips are shared for download)
   const uploadShotAssets = useCallback(
     async (sessionId: string, captured: CapturedShot[]) => {
       for (const shot of captured) {
         try {
           await uploadSessionMedia({
             sessionId,
+            deviceId,
             kind: 'photo',
             index: shot.index,
             blob: shot.photoBlob,
@@ -399,8 +489,6 @@ export default function App() {
           });
         } catch {
           // Continue uploading remaining items
-        } finally {
-          setUploadingCount((c) => Math.max(0, c - 1));
         }
       }
 
@@ -410,6 +498,7 @@ export default function App() {
         try {
           await uploadSessionMedia({
             sessionId,
+            deviceId,
             kind: 'video',
             index: shot.index,
             blob: shot.videoBlob,
@@ -418,13 +507,11 @@ export default function App() {
           });
         } catch {
           // Continue uploading remaining items
-        } finally {
-          setUploadingCount((c) => Math.max(0, c - 1));
         }
       }
 
       try {
-        const refreshed = await fetchBoothSession(sessionId);
+        const refreshed = await fetchBoothSession(sessionId, deviceId);
         setSession((prev) => {
           if (!prev || prev.id !== refreshed.id) return prev;
           return {
@@ -439,37 +526,35 @@ export default function App() {
         // Keep existing session state
       }
     },
-    []
+    [deviceId]
   );
 
-  // Upload all 9 photos & 9 video clips in the background as soon as capture completes
   const startBackgroundUploads = useCallback(
     (layoutId: LayoutId, captured: CapturedShot[]) => {
-      const promise = createBoothSession(layoutId).then((created) => {
+      const promise = createBoothSession(layoutId, {
+        deviceId,
+        eventTitle: effectiveBrandName || settings.eventTitle,
+        layoutFooterText: settings.layoutFooterText,
+        isGuest: effectiveIsGuest,
+        ownerUid: authUser?.uid || '',
+        ownerEmail: authUser?.email || '',
+      }).then((created) => {
         setSession(created);
         return created;
       });
       sessionPromiseRef.current = promise;
-
-      const totalUploads = captured.reduce(
-        (acc, shot) => acc + 1 + (shot.videoBlob ? 1 : 0),
-        0
-      );
-      setUploadingCount(totalUploads);
 
       void (async () => {
         let created: BoothSession;
         try {
           created = await promise;
         } catch {
-          setUploadingCount(0);
           return;
         }
-
         await uploadShotAssets(created.id, captured);
       })();
     },
-    [uploadShotAssets]
+    [authUser, deviceId, effectiveBrandName, effectiveIsGuest, settings.eventTitle, settings.layoutFooterText, uploadShotAssets]
   );
 
   const handleCaptureComplete = useCallback(
@@ -478,12 +563,13 @@ export default function App() {
       activeShotsRef.current = captured;
       setShots(captured);
       setSelectedIndices([]);
-      setBorderColorId(settings.theme?.defaultBorderColor || 'white');
+      setBorderColorId(effectiveTheme.defaultBorderColor || 'white');
+      seedStripDefaults();
       setStep('select');
       const activeLayout = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
       startBackgroundUploads(activeLayout, captured);
     },
-    [cleanupShots, selectedLayout, settings.enabledLayouts, settings.theme?.defaultBorderColor, startBackgroundUploads]
+    [cleanupShots, effectiveTheme.defaultBorderColor, seedStripDefaults, selectedLayout, settings.enabledLayouts, startBackgroundUploads]
   );
 
   const handleToggleShot = useCallback(
@@ -495,7 +581,6 @@ export default function App() {
           return prev.filter((id) => id !== shotIndex);
         }
         if (prev.length >= layout.photoCount) {
-          // Replace the last slot so users can effortlessly swap photos
           return [...prev.slice(0, layout.photoCount - 1), shotIndex];
         }
         return [...prev, shotIndex];
@@ -510,12 +595,22 @@ export default function App() {
 
   const handleFinishAndSave = useCallback(async () => {
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+    const resolvedTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
     setIsExporting(true);
     setExportError('');
 
     try {
-      // Kick off / reuse the moving video strip render immediately in parallel with the photo strip
-      const videoEntry = startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
+      const videoEntry = startVideoRenderFor(
+        layoutId,
+        filterId,
+        faceFilterId,
+        borderColorId,
+        selectedIndices,
+        resolvedTitle,
+        stripFooterText,
+        stripFont,
+        stripFontSize
+      );
 
       const imageSources = selectedIndices
         .map((idx) => shots.find((s) => s.index === idx)?.photoUrl)
@@ -524,11 +619,13 @@ export default function App() {
       const {blob, dataUrl} = await renderFinalStrip({
         layoutId,
         filterId,
+        faceFilterId,
         borderColorId,
         imageSources,
-        eventTitle: settings.eventTitle,
-        footerText: settings.layoutFooterText,
-        fontDisplay: settings.theme?.fontDisplay || 'Fraunces',
+        eventTitle: resolvedTitle,
+        footerText: stripFooterText,
+        fontDisplay: stripFont,
+        fontSizeScale: stripFontSize,
       });
 
       setFinalImageDataUrl(dataUrl);
@@ -536,6 +633,7 @@ export default function App() {
       const finalizeWithSession = async (targetSession: BoothSession): Promise<BoothSession> => {
         await uploadSessionMedia({
           sessionId: targetSession.id,
+          deviceId,
           kind: 'final',
           blob,
           filename: 'final.png',
@@ -543,12 +641,19 @@ export default function App() {
 
         return finalizeBoothSession({
           sessionId: targetSession.id,
+          deviceId,
           layoutId,
           filterId,
+          faceFilterId,
           borderColorId,
+          stripFont,
+          stripFontSize,
           selectedIndices,
-          eventTitle: settings.eventTitle,
-          layoutFooterText: settings.layoutFooterText,
+          eventTitle: resolvedTitle,
+          layoutFooterText: stripFooterText,
+          isGuest: effectiveIsGuest,
+          ownerUid: authUser?.uid || '',
+          ownerEmail: authUser?.email || '',
         });
       };
 
@@ -557,11 +662,25 @@ export default function App() {
         try {
           currentSession = await sessionPromiseRef.current;
         } catch {
-          currentSession = await createBoothSession(layoutId);
+          currentSession = await createBoothSession(layoutId, {
+            deviceId,
+            eventTitle: resolvedTitle,
+            layoutFooterText: stripFooterText,
+            isGuest: effectiveIsGuest,
+            ownerUid: authUser?.uid || '',
+            ownerEmail: authUser?.email || '',
+          });
           sessionPromiseRef.current = Promise.resolve(currentSession);
         }
       } else {
-        currentSession = await createBoothSession(layoutId);
+        currentSession = await createBoothSession(layoutId, {
+          deviceId,
+          eventTitle: resolvedTitle,
+          layoutFooterText: stripFooterText,
+          isGuest: effectiveIsGuest,
+          ownerUid: authUser?.uid || '',
+          ownerEmail: authUser?.email || '',
+        });
         sessionPromiseRef.current = Promise.resolve(currentSession);
       }
 
@@ -573,22 +692,19 @@ export default function App() {
         const isNotFound =
           apiErr?.status === 404 ||
           (err instanceof Error && /404|not found/i.test(err.message));
-        if (!isNotFound) {
-          throw err;
-        }
+        if (!isNotFound) throw err;
 
-        // Recover seamlessly by creating a fresh session and re-uploading shots
-        const freshSession = await createBoothSession(layoutId);
+        const freshSession = await createBoothSession(layoutId, {
+          deviceId,
+          eventTitle: resolvedTitle,
+          layoutFooterText: stripFooterText,
+          isGuest: effectiveIsGuest,
+          ownerUid: authUser?.uid || '',
+          ownerEmail: authUser?.email || '',
+        });
         sessionPromiseRef.current = Promise.resolve(freshSession);
         setSession(freshSession);
-        if (shots.length > 0) {
-          const totalUploads = shots.reduce(
-            (acc, shot) => acc + 1 + (shot.videoBlob ? 1 : 0),
-            0
-          );
-          setUploadingCount((prev) => Math.max(prev, totalUploads));
-          void uploadShotAssets(freshSession.id, shots);
-        }
+        if (shots.length > 0) void uploadShotAssets(freshSession.id, shots);
         finalized = await finalizeWithSession(freshSession);
       }
 
@@ -600,7 +716,6 @@ export default function App() {
       setFinalVideoUrl('');
       setVideoEncodeError('');
 
-      // If pre-render already completed during Edit Photos, attach it instantaneously alongside the photo!
       if (videoEntry.result) {
         attachRenderedVideo(finalized.id, videoEntry.result);
       } else {
@@ -610,13 +725,9 @@ export default function App() {
             attachRenderedVideo(finalized.id, rendered);
           })
           .catch((err) => {
-            if (err instanceof Error && err.name === 'AbortError') {
-              return;
-            }
+            if (err instanceof Error && err.name === 'AbortError') return;
             setVideoEncodeError(
-              err instanceof Error
-                ? err.message
-                : 'Could not create moving video strip.'
+              err instanceof Error ? err.message : 'Could not create moving video strip.'
             );
             setIsEncodingVideo(false);
           });
@@ -624,7 +735,7 @@ export default function App() {
 
       setStep('output');
 
-      // Persist finalized session record & compressed final photo strip to Firestore for cross-device QR downloads
+      // Persist finalized session record & preview strip inside THIS device's Firestore folder
       void (async () => {
         try {
           await saveSessionToFirestore(finalized, {
@@ -632,9 +743,11 @@ export default function App() {
             videoCount: selectedIndices.filter((idx) =>
               Boolean(shots.find((s) => s.index === idx)?.videoBlob)
             ).length,
+            isGuest: effectiveIsGuest,
           });
           await saveSessionAssetToFirestore({
             sessionId: finalized.id,
+            deviceId,
             kind: 'final',
             filename: 'final.jpg',
             blob,
@@ -654,36 +767,50 @@ export default function App() {
     }
   }, [
     attachRenderedVideo,
+    authUser,
     borderColorId,
+    deviceId,
+    effectiveBrandName,
+    effectiveIsGuest,
+    faceFilterId,
     filterId,
     selectedIndices,
     selectedLayout,
     settings.enabledLayouts,
     settings.eventTitle,
-    settings.layoutFooterText,
-    settings.theme?.fontDisplay,
     shots,
     startVideoRenderFor,
+    stripFont,
+    stripFontSize,
+    stripFooterText,
+    stripTitle,
     uploadShotAssets,
   ]);
 
   const handleRetryVideoEncode = useCallback(() => {
     if (!session) return;
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+    const resolvedTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
     cancelVideoPreRender();
     setVideoEncodeError('');
     setIsEncodingVideo(true);
-    const entry = startVideoRenderFor(layoutId, filterId, borderColorId, selectedIndices);
+    const entry = startVideoRenderFor(
+      layoutId,
+      filterId,
+      faceFilterId,
+      borderColorId,
+      selectedIndices,
+      resolvedTitle,
+      stripFooterText,
+      stripFont,
+      stripFontSize
+    );
     void entry.promise
-      .then((rendered) => {
-        attachRenderedVideo(session.id, rendered);
-      })
+      .then((rendered) => attachRenderedVideo(session.id, rendered))
       .catch((err) => {
         if (err instanceof Error && err.name === 'AbortError') return;
         setVideoEncodeError(
-          err instanceof Error
-            ? err.message
-            : 'Could not create moving video strip.'
+          err instanceof Error ? err.message : 'Could not create moving video strip.'
         );
         setIsEncodingVideo(false);
       });
@@ -691,116 +818,145 @@ export default function App() {
     attachRenderedVideo,
     borderColorId,
     cancelVideoPreRender,
+    effectiveBrandName,
+    faceFilterId,
     filterId,
     selectedIndices,
     selectedLayout,
     session,
     settings.enabledLayouts,
+    settings.eventTitle,
     startVideoRenderFor,
+    stripFont,
+    stripFontSize,
+    stripFooterText,
+    stripTitle,
   ]);
 
-  const handleThemePreview = useCallback((theme: BoothTheme) => {
-    setPreviewTheme(theme);
-    applyThemeToDocument(theme);
-  }, []);
-
-  const handleAdminSettingsUpdated = useCallback((updated: BoothSettings) => {
-    setSettings(updated);
-    setPreviewTheme(null);
-  }, []);
-
-  const handleAdminGoToBooth = useCallback(() => {
-    setPreviewTheme(null);
-    void refreshSettings();
-    navigate('/');
-  }, [navigate, refreshSettings]);
-
-  const handleAdminOpenSession = useCallback(
-    (sessionId: string) => {
-      setPreviewTheme(null);
-      navigate(`/session/${sessionId}`);
+  const handleOpenSessionFrom = useCallback(
+    (origin: SessionReturnTarget, sessionId: string, sessDeviceId?: string) => {
+      setSessionReturnTarget(origin);
+      setShowGallery(false);
+      const query = sessDeviceId && sessDeviceId !== 'legacy' ? `?d=${encodeURIComponent(sessDeviceId)}` : '';
+      navigate(`/session/${encodeURIComponent(sessionId)}${query}`);
     },
     [navigate]
   );
 
-  const activeTheme = previewTheme || settings.theme || DEFAULT_THEME;
-
   const renderWithBackdrop = (content: React.ReactNode, muted = false) => (
     <>
-      <ThemeBackdrop theme={activeTheme} muted={muted} />
+      <ThemeBackdrop theme={effectiveTheme} muted={muted} />
       <div className="theme-stage">{content}</div>
+      <OfflineIndicator />
     </>
   );
 
+  // Admin dashboard (Google Sign-In gated for admin email)
   if (route.kind === 'admin') {
     return renderWithBackdrop(
       <AdminPage
-        onSettingsUpdated={handleAdminSettingsUpdated}
-        onThemePreview={handleThemePreview}
-        onGoToBooth={handleAdminGoToBooth}
-        onOpenSession={handleAdminOpenSession}
+        onSettingsUpdated={(updated) => setSettings(updated)}
+        onGoToBooth={() => {
+          void refreshSettings();
+          navigate('/');
+        }}
+        onOpenSession={(sessionId, sessDevId) =>
+          handleOpenSessionFrom('admin', sessionId, sessDevId)
+        }
       />
     );
   }
 
+  // Session download page (kept open for QR scans, with contextual Back button)
   if (route.kind === 'session') {
+    const backLabel =
+      sessionReturnTarget === 'admin'
+        ? 'Back to Admin'
+        : sessionReturnTarget === 'gallery'
+          ? 'Back to Gallery'
+          : 'Back to Booth';
+
     return renderWithBackdrop(
       <SessionDownloadPage
         sessionId={route.sessionId}
-        brandName={settings.brandName || "Sammy's"}
-        theme={activeTheme}
-        onGoHome={() => {
-          void refreshSettings();
-          navigate('/');
+        hintDeviceId={route.deviceId}
+        brandName={effectiveBrandName}
+        theme={effectiveTheme}
+        backLabel={backLabel}
+        onBack={() => {
+          if (sessionReturnTarget === 'admin') {
+            navigate('/admin');
+          } else if (sessionReturnTarget === 'gallery') {
+            navigate('/');
+            setShowGallery(true);
+          } else {
+            void refreshSettings();
+            navigate('/');
+          }
         }}
       />
+    );
+  }
+
+  // Entry gate: Google/Gmail Sign-In or Guest Mode (with 7-day auto-delete warning)
+  if (!authUser && !guestEntered) {
+    return (
+      <>
+        <UserEntryGate
+          brandName={effectiveBrandName}
+          eventTitle={settings.eventTitle}
+          theme={effectiveTheme}
+          onEnterAsGuest={() => {
+            saveGuestEntry();
+            setGuestEntered(true);
+          }}
+          onSignedIn={(u) => {
+            clearGuestEntry();
+            setGuestEntered(false);
+            setAuthUser(u);
+          }}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
   const activeLayout: LayoutId =
     selectedLayout || settings.enabledLayouts[0] || 'strip-4';
+  const resolvedStripTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
 
-  const pinRequired = isBoothPinActive(settings);
-  const currentPin = (settings.boothPin ?? '1234').trim();
-  const isBoothLocked = pinRequired && unlockedPin !== currentPin;
-
-  const handleUnlockBooth = (pin: string) => {
-    setUnlockedPin(pin);
-    try {
-      sessionStorage.setItem('sammys-booth-unlocked-pin', pin);
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const handleLockBooth = () => {
-    setUnlockedPin('');
-    try {
-      sessionStorage.removeItem('sammys-booth-unlocked-pin');
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  if (step === 'welcome' && isBoothLocked) {
-    return renderWithBackdrop(
-      <BoothPinGate
-        settings={{...settings, boothPin: currentPin}}
-        onUnlock={handleUnlockBooth}
-      />
-    );
-  }
+  const galleryOverlay = showGallery ? (
+    <DeviceGalleryModal
+      onClose={() => setShowGallery(false)}
+      onOpenSession={(sessionId, sessDevId) =>
+        handleOpenSessionFrom('gallery', sessionId, sessDevId)
+      }
+    />
+  ) : null;
 
   if (step === 'welcome') {
     return renderWithBackdrop(
-      <WelcomePage
-        settings={settings}
-        onStart={() => {
-          void refreshSettings();
-          setStep('layout');
-        }}
-        onLock={pinRequired ? handleLockBooth : undefined}
-      />
+      <>
+        <WelcomePage
+          settings={settings}
+          brandName={effectiveBrandName}
+          theme={effectiveTheme}
+          fontDisplay={effectiveFontDisplay}
+          fontSizeScale={effectiveFontSize}
+          authUser={authUser}
+          isGuest={effectiveIsGuest}
+          onStart={() => {
+            void refreshSettings();
+            seedStripDefaults();
+            setStep('layout');
+          }}
+          onOpenGallery={() => setShowGallery(true)}
+          onSaveDevicePreset={handleSaveDevicePreset}
+          onResetDevicePreset={handleResetDevicePreset}
+          onSwitchAccount={handleSwitchAccount}
+        />
+        {galleryOverlay}
+      </>
     );
   }
 
@@ -808,13 +964,14 @@ export default function App() {
     return renderWithBackdrop(
       <LayoutSelectPage
         settings={settings}
+        stripTitle={effectiveBrandName}
+        stripFont={effectiveFontDisplay}
+        stripFontSize={effectiveFontSize}
         selectedLayout={selectedLayout}
         onSelect={setSelectedLayout}
         onBack={() => setStep('welcome')}
         onContinue={() => {
-          if (selectedLayout) {
-            setStep('capture');
-          }
+          if (selectedLayout) setStep('capture');
         }}
       />
     );
@@ -822,12 +979,15 @@ export default function App() {
 
   if (step === 'capture') {
     return (
-      <CapturePage
-        settings={settings}
-        layoutId={activeLayout}
-        onComplete={handleCaptureComplete}
-        onCancel={() => setStep('layout')}
-      />
+      <>
+        <CapturePage
+          settings={settings}
+          layoutId={activeLayout}
+          onComplete={handleCaptureComplete}
+          onCancel={() => setStep('layout')}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -835,6 +995,9 @@ export default function App() {
     return renderWithBackdrop(
       <SelectPhotosPage
         settings={settings}
+        stripTitle={effectiveBrandName}
+        stripFont={effectiveFontDisplay}
+        stripFontSize={effectiveFontSize}
         layoutId={activeLayout}
         shots={shots}
         selectedIndices={selectedIndices}
@@ -850,16 +1013,27 @@ export default function App() {
   if (step === 'edit') {
     return renderWithBackdrop(
       <EditPhotosPage
-        settings={settings}
         layoutId={activeLayout}
         shots={shots}
         selectedIndices={selectedIndices}
         filterId={filterId}
+        faceFilterId={faceFilterId}
         borderColorId={borderColorId}
+        stripTitle={stripTitle}
+        stripFooterText={stripFooterText}
+        stripFont={stripFont}
+        stripFontSize={stripFontSize}
+        defaultTitle={effectiveBrandName || settings.eventTitle}
+        defaultFooterText={settings.layoutFooterText}
         isExporting={isExporting}
         exportError={exportError}
         onSelectFilter={setFilterId}
+        onSelectFaceFilter={setFaceFilterId}
         onSelectBorderColor={setBorderColorId}
+        onChangeStripTitle={setStripTitle}
+        onChangeStripFooterText={setStripFooterText}
+        onChangeStripFont={setStripFont}
+        onChangeStripFontSize={setStripFontSize}
         onBack={() => setStep('select')}
         onProceed={() => void handleFinishAndSave()}
       />
@@ -870,13 +1044,16 @@ export default function App() {
     session ? (
       <OutputPage
         session={session}
-        brandName={settings.brandName || "Sammy's"}
-        theme={activeTheme}
+        brandName={effectiveBrandName}
+        theme={effectiveTheme}
         layoutId={activeLayout}
         filterId={filterId}
+        faceFilterId={faceFilterId}
         borderColorId={borderColorId}
-        eventTitle={settings.eventTitle}
-        footerText={settings.layoutFooterText}
+        eventTitle={resolvedStripTitle}
+        footerText={stripFooterText}
+        fontDisplay={stripFont}
+        fontSizeScale={stripFontSize}
         finalImageDataUrl={finalImageDataUrl}
         finalVideoUrl={finalVideoUrl}
         finalVideoFilename={finalVideoFilename}
@@ -885,13 +1062,25 @@ export default function App() {
         shots={shots}
         selectedIndices={selectedIndices}
         onStartNew={resetToWelcome}
-        onOpenDownloadPage={(sessionId) => navigate(`/session/${sessionId}`)}
+        onOpenDownloadPage={(sessionId) =>
+          handleOpenSessionFrom('welcome', sessionId, session.deviceId || deviceId)
+        }
         onRetryVideo={handleRetryVideoEncode}
       />
     ) : (
       <WelcomePage
         settings={settings}
+        brandName={effectiveBrandName}
+        theme={effectiveTheme}
+        fontDisplay={effectiveFontDisplay}
+        fontSizeScale={effectiveFontSize}
+        authUser={authUser}
+        isGuest={effectiveIsGuest}
         onStart={() => setStep('layout')}
+        onOpenGallery={() => setShowGallery(true)}
+        onSaveDevicePreset={handleSaveDevicePreset}
+        onResetDevicePreset={handleResetDevicePreset}
+        onSwitchAccount={handleSwitchAccount}
       />
     )
   );

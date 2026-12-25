@@ -21,9 +21,34 @@ export type BorderColorId =
   | 'brown'
   | 'gray';
 
+export type FaceFilterId =
+  | 'none'
+  | 'smooth'
+  | 'blemish'
+  | 'contour'
+  | 'glow'
+  | 'rosy';
+
+export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
+
+export const FONT_SIZE_OPTIONS: Array<{id: FontSizeScale; label: string; multiplier: number}> = [
+  {id: 'sm', label: 'Small', multiplier: 0.85},
+  {id: 'md', label: 'Medium', multiplier: 1.0},
+  {id: 'lg', label: 'Large', multiplier: 1.15},
+  {id: 'xl', label: 'XL', multiplier: 1.32},
+];
+
+export function getFontSizeMultiplier(scale?: FontSizeScale): number {
+  return FONT_SIZE_OPTIONS.find((opt) => opt.id === scale)?.multiplier ?? 1.0;
+}
+
+export const ADMIN_EMAIL = 'sammyalegre.tim@gmail.com';
+export const GUEST_RETENTION_DAYS = 7;
+
 export type ThemeFontDisplay =
   | 'Fraunces'
   | 'Playfair Display'
+  | 'Cormorant Garamond'
   | 'Outfit'
   | 'Bricolage Grotesque'
   | 'DM Sans'
@@ -33,12 +58,35 @@ export type ThemeFontDisplay =
 export const ALLOWED_DISPLAY_FONTS: ThemeFontDisplay[] = [
   'Fraunces',
   'Playfair Display',
+  'Cormorant Garamond',
   'Outfit',
   'Bricolage Grotesque',
   'DM Sans',
   'Fredoka',
   'Silkscreen',
 ];
+
+export function getFontStack(font?: ThemeFontDisplay | string): string {
+  switch (font) {
+    case 'Playfair Display':
+      return '"Playfair Display", Georgia, serif';
+    case 'Cormorant Garamond':
+      return '"Cormorant Garamond", Georgia, serif';
+    case 'Outfit':
+      return '"Outfit", system-ui, sans-serif';
+    case 'Bricolage Grotesque':
+      return '"Bricolage Grotesque", system-ui, sans-serif';
+    case 'DM Sans':
+      return '"DM Sans", system-ui, sans-serif';
+    case 'Fredoka':
+      return '"Fredoka", system-ui, sans-serif';
+    case 'Silkscreen':
+      return '"Silkscreen", ui-monospace, monospace';
+    case 'Fraunces':
+    default:
+      return '"Fraunces", Georgia, serif';
+  }
+}
 
 export type ThemeStyleId =
   | 'editorial'
@@ -201,13 +249,22 @@ export interface SessionMediaFile {
 
 export interface BoothSession {
   id: string;
+  deviceId?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  isGuest?: boolean;
+  expiresAt?: string | null;
+  deletedAt?: string | null;
   createdAt: string;
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
   selectedIndices: number[];
   eventTitle: string;
   layoutFooterText: string;
+  stripFont?: ThemeFontDisplay;
+  stripFontSize?: FontSizeScale;
   finalPhoto: {
     filename: string;
     mimeType: string;
@@ -532,6 +589,28 @@ export function isBoothPinActive(settings?: Partial<BoothSettings> | null): bool
 
 export function getLayoutById(id: LayoutId): LayoutDefinition {
   return LAYOUTS.find((l) => l.id === id) ?? LAYOUTS[1];
+}
+
+/**
+ * Layouts with 3 or 4 photos capture 6 shots; the 6-photo layout captures 9 shots.
+ */
+export function getCaptureShotCount(layoutId: LayoutId): number {
+  const layout = getLayoutById(layoutId);
+  return layout.photoCount <= 4 ? 6 : 9;
+}
+
+/**
+ * Exact width / height ratio of a single photo slot in the given layout
+ * so the camera captures exactly what appears in the final strip with zero surprise cropping.
+ */
+export function getSlotAspectRatio(layoutId: LayoutId): number {
+  const layout = getLayoutById(layoutId);
+  const metrics = getStripMetrics(layout.id);
+  const gridWidth = layout.canvasWidth - metrics.padX * 2;
+  const gridHeight = layout.canvasHeight - metrics.padTop - metrics.footerHeight;
+  const cellW = (gridWidth - metrics.gap * (layout.cols - 1)) / layout.cols;
+  const cellH = (gridHeight - metrics.gap * (layout.rows - 1)) / layout.rows;
+  return cellW / cellH;
 }
 
 export function getFilterById(id: FilterId): FilterDefinition {

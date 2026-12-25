@@ -1,7 +1,8 @@
 import {AlertCircle, ArrowLeft, Camera, RefreshCw, Video} from 'lucide-react';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {
-  TOTAL_CAPTURE_SHOTS,
+  getCaptureShotCount,
+  getSlotAspectRatio,
   type BoothSettings,
   type LayoutId,
 } from '../shared/types.ts';
@@ -48,6 +49,8 @@ function sleep(ms: number): Promise<void> {
 }
 
 export function CapturePage({settings, layoutId, onComplete, onCancel}: CapturePageProps) {
+  const totalShots = getCaptureShotCount(layoutId);
+  const slotRatio = getSlotAspectRatio(layoutId); // width / height matching exact final strip cell
   const isPortrait4x5 = layoutId === 'grid-4' || layoutId === 'grid-6';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -158,17 +161,14 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       let sw = srcW;
       let sh = srcH;
 
-      // For 2x2 and 2x3 layouts, save the actual captured JPEG at exact 4:5 portrait ratio
-      if (isPortrait4x5) {
-        const targetRatio = 4 / 5;
-        const srcRatio = srcW / srcH;
-        if (srcRatio > targetRatio) {
-          sw = Math.round(srcH * targetRatio);
-          sx = Math.round((srcW - sw) / 2);
-        } else {
-          sh = Math.round(srcW / targetRatio);
-          sy = Math.round((srcH - sh) / 2);
-        }
+      // Crop saved JPEG to the exact aspect ratio of the chosen layout cell so nothing is cropped in final output
+      const srcRatio = srcW / srcH;
+      if (srcRatio > slotRatio) {
+        sw = Math.round(srcH * slotRatio);
+        sx = Math.round((srcW - sw) / 2);
+      } else {
+        sh = Math.round(srcW / slotRatio);
+        sy = Math.round((srcH - sh) / 2);
       }
 
       const canvas = document.createElement('canvas');
@@ -180,8 +180,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         return;
       }
 
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
+      // Draw un-flipped raw orientation so captured photo & recorded video match identically ("as it was taken")
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
 
       canvas.toBlob(
@@ -196,7 +195,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         0.92
       );
     });
-  }, [isPortrait4x5]);
+  }, [slotRatio]);
 
   const recordClipDuringCountdown = useCallback(
     async (
@@ -285,7 +284,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
     setCapturedShots([]);
     setLastThumbUrl(null);
 
-    for (let i = 0; i < TOTAL_CAPTURE_SHOTS; i++) {
+    for (let i = 0; i < totalShots; i++) {
       if (cancelledRef.current) {
         return;
       }
@@ -327,7 +326,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       setLastThumbUrl(photoResult.url);
 
       setPhase('reviewing');
-      if (i < TOTAL_CAPTURE_SHOTS - 1) {
+      if (i < totalShots - 1) {
         await sleep(950);
       } else {
         await sleep(650);
@@ -349,6 +348,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
     recordClipDuringCountdown,
     settings.countdownSeconds,
     stopCamera,
+    totalShots,
   ]);
 
   const handleCancel = () => {
@@ -358,58 +358,54 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--theme-darkroom)] text-[#F7F6F2]">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--theme-darkroom)] text-[#F7F6F2]">
       {/* Compact darkroom header */}
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 px-5 py-3 md:px-8">
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 px-4 py-2 md:px-8 md:py-3">
         <button
           type="button"
           onClick={handleCancel}
-          className="inline-flex min-h-[40px] items-center gap-2 text-sm font-medium text-white/75 transition-colors hover:text-white whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[38px] items-center gap-2 text-sm font-medium text-white/75 transition-colors hover:text-white whitespace-nowrap shrink-0"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>Cancel</span>
         </button>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3 md:gap-4">
           {isRecording && (
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-[#FF6B7F] whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#FF6B7F] whitespace-nowrap shrink-0">
               <span className="h-2.5 w-2.5 rounded-full bg-[var(--theme-accent)] animate-rec-blink" />
-              <span>Recording video</span>
+              <span className="hidden sm:inline">Recording video</span>
+              <span className="sm:hidden">REC</span>
             </span>
           )}
           <span className="font-mono text-sm text-white/80 tabular-nums whitespace-nowrap shrink-0">
             {phase === 'idle'
-              ? `0 / ${TOTAL_CAPTURE_SHOTS}`
-              : `${Math.min(capturedShots.length + (phase === 'countdown' ? 1 : 0), TOTAL_CAPTURE_SHOTS)} / ${TOTAL_CAPTURE_SHOTS}`}
+              ? `0 / ${totalShots}`
+              : `${Math.min(capturedShots.length + (phase === 'countdown' ? 1 : 0), totalShots)} / ${totalShots}`}
           </span>
         </div>
       </header>
 
-      {/* Main viewfinder stage constrained neatly so filmstrip always shows */}
-      <main className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 px-5 py-4 md:px-8">
+      {/* Responsive viewfinder stage: portrait phones stack bottom strip, short landscape phones dock strip sideways */}
+      <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 px-3 py-2.5 landscape:flex-row md:gap-3 md:px-8 md:py-4 md:landscape:flex-col">
         <div
           className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-[#0E0E10] shadow-2xl"
-          style={isPortrait4x5 ? {containerType: 'size'} : undefined}
+          style={{containerType: 'size'}}
         >
+          {/* Frame box locked to exact slot aspect ratio so nothing gets cropped in final output */}
           <div
-            className={`relative flex items-center justify-center overflow-hidden ${
-              isPortrait4x5 ? 'rounded-md ring-1 ring-white/25' : 'h-full w-full'
-            }`}
-            style={
-              isPortrait4x5
-                ? {
-                    width: 'min(100cqw, calc(100cqh * 0.8))',
-                    height: 'min(100cqh, calc(100cqw * 1.25))',
-                  }
-                : undefined
-            }
+            className="relative flex items-center justify-center overflow-hidden rounded-md ring-1 ring-white/25"
+            style={{
+              width: `min(100cqw, calc(100cqh * ${slotRatio}))`,
+              height: `min(100cqh, calc(100cqw / ${slotRatio}))`,
+            }}
           >
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
-              className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
+              className={`h-full w-full object-cover transition-opacity duration-200 ${
                 cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
               }`}
             />
@@ -451,14 +447,14 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/20">
               <div
                 key={`${currentShotIndex}-${countdownValue}`}
-                className="animate-countdown-pop flex h-36 w-36 items-center justify-center rounded-full border-4 border-white/80 bg-black/35 backdrop-blur-[2px] md:h-48 md:w-48"
+                className="animate-countdown-pop flex h-32 w-32 items-center justify-center rounded-full border-[6px] border-white/90 bg-black/40 backdrop-blur-[2px] md:h-44 md:w-44"
               >
-                <span className="font-display text-7xl font-bold leading-none text-white tabular-nums md:text-[8rem]">
+                <span className="flex items-center justify-center font-sans text-7xl font-black leading-none text-white tabular-nums md:text-[7.5rem]">
                   {countdownValue}
                 </span>
               </div>
-              <p className="mt-4 rounded-full bg-black/55 px-4 py-1.5 text-sm font-medium text-white backdrop-blur-sm">
-                Shot {currentShotIndex + 1} of {TOTAL_CAPTURE_SHOTS} · Hold your pose
+              <p className="mt-3 rounded-full bg-black/60 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur-sm md:text-sm">
+                Shot {currentShotIndex + 1} of {totalShots} · Hold your pose
               </p>
             </div>
           )}
@@ -471,16 +467,16 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
           )}
 
           {phase === 'reviewing' && lastThumbUrl && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 p-6">
-              <div className="flex flex-col items-center gap-3">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 p-4 md:p-6">
+              <div className="flex flex-col items-center gap-2.5">
                 <img
                   src={lastThumbUrl}
                   alt={`Captured shot ${capturedShots.length}`}
-                  className="max-h-[48vh] rounded-lg border-4 border-white shadow-2xl"
+                  className="max-h-[48dvh] rounded-lg border-4 border-white shadow-2xl"
                 />
                 <span className="text-sm font-semibold text-white">
-                  {capturedShots.length === TOTAL_CAPTURE_SHOTS
-                    ? 'All 9 shots captured!'
+                  {capturedShots.length === totalShots
+                    ? `All ${totalShots} shots captured!`
                     : `Shot ${capturedShots.length} saved · Next shot coming up`}
                 </span>
               </div>
@@ -488,20 +484,20 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
           )}
 
           {cameraState === 'ready' && phase === 'idle' && (
-            <div className="absolute inset-x-0 bottom-0 flex flex-col items-center justify-end gap-3 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 text-center">
-              <div className="flex items-center gap-2 text-xs font-medium text-white/85">
-                <Video className="h-4 w-4" />
+            <div className="absolute inset-x-0 bottom-0 flex flex-col items-center justify-end gap-2.5 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-4 text-center md:gap-3 md:p-5">
+              <div className="flex items-center gap-2 text-xs font-medium text-white/90">
+                <Video className="h-4 w-4 shrink-0" />
                 <span>
-                  {TOTAL_CAPTURE_SHOTS} photos{isPortrait4x5 ? ' · 4:5 portrait' : ''} · {settings.countdownSeconds}s countdown · video-only clip (no mic)
+                  {totalShots} photos{isPortrait4x5 ? ' · 4:5 portrait' : ''} · {settings.countdownSeconds}s countdown · matches final frame
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => void runCaptureSequence()}
-                className="inline-flex min-h-[52px] items-center justify-center gap-2.5 rounded-lg bg-[var(--theme-accent)] px-8 py-3 text-base font-semibold text-[var(--theme-accent-text)] transition-all hover:bg-[var(--theme-accent-hover)] active:scale-[0.98]"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2.5 rounded-lg bg-[var(--theme-accent)] px-7 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-all hover:bg-[var(--theme-accent-hover)] active:scale-[0.98] md:min-h-[52px] md:px-8 md:text-base"
               >
                 <Camera className="h-5 w-5" />
-                <span>Start 9-Shot Session</span>
+                <span>Start {totalShots}-Shot Session</span>
               </button>
             </div>
           )}
@@ -512,15 +508,21 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
                 Preparing your gallery...
               </p>
               <p className="text-sm text-white/70">
-                Opening all 9 shots so you can pick your favorites.
+                Opening all {totalShots} shots so you can pick your favorites.
               </p>
             </div>
           )}
         </div>
 
-        {/* 9-slot filmstrip progress bar docked cleanly at bottom */}
-        <div className="grid h-16 shrink-0 grid-cols-9 gap-2 md:h-20">
-          {Array.from({length: TOTAL_CAPTURE_SHOTS}).map((_, idx) => {
+        {/* Dynamic 6- or 9-slot filmstrip progress bar */}
+        <div
+          className={`grid shrink-0 gap-1.5 md:gap-2 ${
+            totalShots === 6
+              ? 'h-14 grid-cols-6 landscape:h-full landscape:w-16 landscape:grid-cols-1 landscape:grid-rows-6 md:h-20 md:landscape:h-20 md:landscape:w-full md:landscape:grid-cols-6 md:landscape:grid-rows-1'
+              : 'h-14 grid-cols-9 landscape:h-full landscape:w-14 landscape:grid-cols-1 landscape:grid-rows-9 md:h-20 md:landscape:h-20 md:landscape:w-full md:landscape:grid-cols-9 md:landscape:grid-rows-1'
+          }`}
+        >
+          {Array.from({length: totalShots}).map((_, idx) => {
             const shot = capturedShots.find((s) => s.index === idx);
             const isCurrent = phase === 'countdown' && currentShotIndex === idx;
             return (

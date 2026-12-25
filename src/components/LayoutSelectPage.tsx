@@ -1,13 +1,19 @@
 import {ArrowLeft, ArrowRight, Check} from 'lucide-react';
 import {
+  getCaptureShotCount,
   LAYOUTS,
   type BoothSettings,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
 import {PhotoStripPreview} from './PhotoStripPreview.tsx';
 
 interface LayoutSelectPageProps {
   settings: BoothSettings;
+  stripTitle?: string;
+  stripFont?: ThemeFontDisplay;
+  stripFontSize?: FontSizeScale;
   selectedLayout: LayoutId | null;
   onSelect: (layoutId: LayoutId) => void;
   onBack: () => void;
@@ -16,6 +22,9 @@ interface LayoutSelectPageProps {
 
 export function LayoutSelectPage({
   settings,
+  stripTitle,
+  stripFont,
+  stripFontSize,
   selectedLayout,
   onSelect,
   onBack,
@@ -24,6 +33,7 @@ export function LayoutSelectPage({
   const availableLayouts = LAYOUTS.filter((layout) =>
     settings.enabledLayouts.includes(layout.id)
   );
+  const effectiveTitle = stripTitle || settings.eventTitle;
 
   return (
     <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
@@ -52,7 +62,7 @@ export function LayoutSelectPage({
             Choose your photo layout
           </h1>
           <p className="mt-1 text-sm text-[var(--theme-ink-muted)] md:text-base">
-            Select one arrangement below. We will take 9 photos so you can pick your favorites.
+            Select one arrangement below. 3–4 photo layouts capture 6 shots; 6-photo grids capture 9 shots.
           </p>
         </div>
 
@@ -87,7 +97,9 @@ export function LayoutSelectPage({
                   <PhotoStripPreview
                     layoutId={layout.id}
                     borderColorId="white"
-                    eventTitle={settings.eventTitle}
+                    eventTitle={effectiveTitle}
+                    fontDisplay={stripFont}
+                    fontSizeScale={stripFontSize}
                     compact
                   />
                 </div>
@@ -102,7 +114,7 @@ export function LayoutSelectPage({
                       {layout.description}
                     </p>
                     <p className="mt-1 font-mono text-[11px] font-medium text-[var(--theme-ink-muted)] tabular-nums">
-                      Pick {layout.photoCount} of 9 shots
+                      Pick {layout.photoCount} of {getCaptureShotCount(layout.id)} shots
                     </p>
                   </div>
                   <span

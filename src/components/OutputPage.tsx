@@ -15,8 +15,11 @@ import {
   type BoothSession,
   type BoothTheme,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
 import type {CapturedShot} from './CapturePage.tsx';
 import {MovingStripPreview} from './MovingStripPreview.tsx';
@@ -28,9 +31,12 @@ interface OutputPageProps {
   theme?: BoothTheme;
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
   eventTitle: string;
   footerText: string;
+  fontDisplay?: ThemeFontDisplay;
+  fontSizeScale?: FontSizeScale;
   finalImageDataUrl: string;
   finalVideoUrl: string;
   finalVideoFilename: string;
@@ -49,9 +55,12 @@ export function OutputPage({
   theme,
   layoutId,
   filterId,
+  faceFilterId = 'none',
   borderColorId,
   eventTitle,
   footerText,
+  fontDisplay,
+  fontSizeScale = 'md',
   finalImageDataUrl,
   finalVideoUrl,
   finalVideoFilename,
@@ -165,10 +174,13 @@ export function OutputPage({
                       <MovingStripPreview
                         layoutId={layoutId}
                         filterId={filterId}
+                        faceFilterId={faceFilterId}
                         borderColorId={borderColorId}
                         slots={chosenSlots}
                         eventTitle={eventTitle}
                         footerText={footerText}
+                        fontDisplay={fontDisplay}
+                        fontSizeScale={fontSizeScale}
                       />
                     </div>
                   </div>
@@ -213,10 +225,13 @@ export function OutputPage({
                       <MovingStripPreview
                         layoutId={layoutId}
                         filterId={filterId}
+                        faceFilterId={faceFilterId}
                         borderColorId={borderColorId}
                         slots={chosenSlots}
                         eventTitle={eventTitle}
                         footerText={footerText}
+                        fontDisplay={fontDisplay}
+                        fontSizeScale={fontSizeScale}
                       />
                     )}
                   </div>

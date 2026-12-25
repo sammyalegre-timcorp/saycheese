@@ -1,14 +1,20 @@
 import {ArrowLeft, ArrowRight, RotateCcw} from 'lucide-react';
 import {
   getLayoutById,
+  getSlotAspectRatio,
   type BoothSettings,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
 import type {CapturedShot} from './CapturePage.tsx';
 import {PhotoStripPreview} from './PhotoStripPreview.tsx';
 
 interface SelectPhotosPageProps {
   settings: BoothSettings;
+  stripTitle?: string;
+  stripFont?: ThemeFontDisplay;
+  stripFontSize?: FontSizeScale;
   layoutId: LayoutId;
   shots: CapturedShot[];
   selectedIndices: number[];
@@ -21,6 +27,9 @@ interface SelectPhotosPageProps {
 
 export function SelectPhotosPage({
   settings,
+  stripTitle,
+  stripFont,
+  stripFontSize,
   layoutId,
   shots,
   selectedIndices,
@@ -32,7 +41,9 @@ export function SelectPhotosPage({
 }: SelectPhotosPageProps) {
   const layout = getLayoutById(layoutId);
   const isComplete = selectedIndices.length === layout.photoCount;
+  const slotRatio = getSlotAspectRatio(layoutId);
   const isPortrait4x5 = layoutId === 'grid-4' || layoutId === 'grid-6';
+  const rowClass = shots.length <= 6 ? 'md:grid-rows-2' : 'md:grid-rows-3';
   const previewImages = selectedIndices.map(
     (shotIdx) => shots.find((s) => s.index === shotIdx)?.photoUrl
   );
@@ -60,7 +71,7 @@ export function SelectPhotosPage({
               Choose your favorite shots
             </h1>
             <p className="mt-0.5 text-sm text-[var(--theme-ink-muted)]">
-              Tap {layout.photoCount} pictures from your 9 captures to fill your {layout.name}.
+              Tap {layout.photoCount} pictures from your {shots.length} captures to fill your {layout.name}.
             </p>
           </div>
           <div className="flex items-center gap-4">
@@ -81,9 +92,9 @@ export function SelectPhotosPage({
         </div>
 
         <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
-          {/* 3x3 Captured photo gallery constrained to exact height */}
+          {/* Captured photo gallery (3x2 for 6 shots or 3x3 for 9 shots) */}
           <section
-            className="grid grid-cols-3 gap-2.5 md:min-h-0 md:grid-rows-3 lg:col-span-7"
+            className={`grid grid-cols-3 gap-2.5 md:min-h-0 ${rowClass} lg:col-span-7`}
             aria-label="Captured photos"
           >
             {shots.map((shot) => {
@@ -94,18 +105,21 @@ export function SelectPhotosPage({
               return (
                 <div
                   key={shot.index}
-                  className={`flex min-h-[96px] items-center justify-center md:min-h-0 ${
-                    isPortrait4x5 ? 'h-full w-full md:[container-type:size]' : ''
-                  }`}
+                  className="flex min-h-[96px] items-center justify-center md:min-h-0 md:h-full md:w-full md:[container-type:size]"
                 >
                   <button
                     type="button"
                     onClick={() => onToggleShot(shot.index)}
                     aria-pressed={isSelected}
+                    style={
+                      !isPortrait4x5
+                        ? {aspectRatio: `${slotRatio}`}
+                        : undefined
+                    }
                     className={`group relative overflow-hidden rounded-lg bg-[#1C1B19] text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] ${
                       isPortrait4x5
                         ? 'aspect-[4/5] w-full md:aspect-auto md:h-[min(100cqh,calc(100cqw*1.25))] md:w-[min(100cqw,calc(100cqh*0.8))]'
-                        : 'h-full min-h-[96px] w-full md:min-h-0'
+                        : 'w-full md:h-full md:w-auto md:max-w-full'
                     } ${
                       isSelected
                         ? 'ring-3 ring-[var(--theme-accent)]'
@@ -145,8 +159,10 @@ export function SelectPhotosPage({
                 layoutId={layoutId}
                 borderColorId={settings.theme?.defaultBorderColor || 'white'}
                 images={previewImages}
-                eventTitle={settings.eventTitle}
+                eventTitle={stripTitle || settings.eventTitle}
                 footerText={settings.layoutFooterText}
+                fontDisplay={stripFont}
+                fontSizeScale={stripFontSize}
                 onRemoveSlot={onRemoveSlot}
               />
             </div>

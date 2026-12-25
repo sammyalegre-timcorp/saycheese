@@ -2,13 +2,19 @@ import {ArrayBufferTarget, Muxer} from 'mp4-muxer';
 import {
   getBorderColorById,
   getFilterById,
+  getFontSizeMultiplier,
+  getFontStack,
   getLayoutById,
   getStripMetrics,
   splitFooterLines,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
+import {applyFaceRetouchToCanvasCell, combineCssFilters} from './faceFilters.ts';
 
 export interface VideoStripSlot {
   photoUrl?: string;
@@ -19,11 +25,13 @@ export interface VideoStripSlot {
 export interface RenderVideoStripOptions {
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
   slots: VideoStripSlot[];
   eventTitle: string;
   footerText: string;
-  fontDisplay?: string;
+  fontDisplay?: ThemeFontDisplay | string;
+  fontSizeScale?: FontSizeScale;
   signal?: AbortSignal;
 }
 
@@ -569,7 +577,9 @@ export async function renderVideoStrip(
   const layout = getLayoutById(options.layoutId);
   const filter = getFilterById(options.filterId);
   const border = getBorderColorById(options.borderColorId);
-  const needsFilter = filter.id !== 'original' && filter.cssFilter !== 'none';
+  const combinedFilter = combineCssFilters(filter.cssFilter, options.faceFilterId);
+  const needsFilter = combinedFilter !== 'none';
+  const hasFaceRetouch = Boolean(options.faceFilterId && options.faceFilterId !== 'none');
 
   // Balanced resolution: crisp for phone/social sharing, super fast to encode & small for Firestore
   const scale = layout.cols === 1 ? 0.44 : layout.id === 'grid-6' ? 0.34 : 0.36;
@@ -622,12 +632,15 @@ export async function renderVideoStrip(
       bgCtx.strokeRect(1, 1, width - 2, height - 2);
     }
 
+    const fontScale = getFontSizeMultiplier(options.fontSizeScale);
+    const titleFontSize = Math.round(metrics.titleFontSize * fontScale * scale);
+    const subFontSize = Math.round(metrics.subtitleFontSize * fontScale * scale);
     const centerX = width / 2;
     const footerTopY = height - footerHeight;
     const footerLines = splitFooterLines(options.footerText);
     const extraLines = Math.max(0, footerLines.length - 1);
-    const lineStepY = metrics.subtitleFontSize * 1.48 * scale;
-    const blockLiftY = Math.min(48 * scale, extraLines * lineStepY * 0.48);
+    const lineStepY = subFontSize * 1.48;
+    const blockLiftY = Math.min(54 * scale, extraLines * lineStepY * 0.48);
     const titleY = footerTopY + metrics.titleOffsetY * scale - blockLiftY;
     const dividerY = Math.max(
       footerTopY + 34 * scale,
@@ -644,24 +657,26 @@ export async function renderVideoStrip(
     bgCtx.stroke();
     bgCtx.globalAlpha = 1;
 
-    const fontFamily = options.fontDisplay || 'Fraunces';
-    const titleFontSize = Math.round(metrics.titleFontSize * scale);
+    const fontStack = getFontStack(options.fontDisplay);
     bgCtx.fillStyle = border.textColor;
-    bgCtx.font = `600 ${titleFontSize}px "${fontFamily}", Georgia, serif`;
+    bgCtx.font = `600 ${titleFontSize}px ${fontStack}`;
     bgCtx.textAlign = 'center';
     bgCtx.textBaseline = 'middle';
     const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
     bgCtx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
 
     if (footerLines.length > 0) {
-      const subFontSize = Math.round(metrics.subtitleFontSize * scale);
       bgCtx.fillStyle = border.subTextColor;
       bgCtx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      const subStartOffset = Math.max(
+        metrics.subtitleGapY * scale,
+        Math.round(titleFontSize * 0.92)
+      );
       footerLines.forEach((line, idx) => {
         bgCtx.fillText(
           line,
           centerX,
-          titleY + metrics.subtitleGapY * scale + idx * lineStepY,
+          titleY + subStartOffset + idx * lineStepY,
           maxTextWidth
         );
       });
@@ -748,42 +763,28 @@ export async function renderVideoStrip(
         ctx.clip();
 
         if (needsFilter) {
-          ctx.filter = filter.cssFilter;
+          ctx.filter = combinedFilter;
         }
 
+        let drawnSource: CanvasImageSource | null = null;
+        let redrawCell: (() => void) | null = null;
+
         if (showFinalShot && item?.image && item.image.width > 0) {
-          drawCoverSource(
-            ctx,
-            item.image,
-            item.image.width,
-            item.image.height,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h
-          );
+          const img = item.image;
+          drawnSource = img;
+          redrawCell = () => drawCoverSource(ctx, img, img.width, img.height, rect.x, rect.y, rect.w, rect.h);
+          redrawCell();
         } else if (item?.video && item.video.readyState >= 2 && item.video.videoWidth > 0) {
-          drawCoverSource(
-            ctx,
-            item.video,
-            item.video.videoWidth,
-            item.video.videoHeight,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h
-          );
+          const vid = item.video;
+          drawnSource = vid;
+          redrawCell = () =>
+            drawCoverSource(ctx, vid, vid.videoWidth, vid.videoHeight, rect.x, rect.y, rect.w, rect.h);
+          redrawCell();
         } else if (item?.image && item.image.width > 0) {
-          drawCoverSource(
-            ctx,
-            item.image,
-            item.image.width,
-            item.image.height,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h
-          );
+          const img = item.image;
+          drawnSource = img;
+          redrawCell = () => drawCoverSource(ctx, img, img.width, img.height, rect.x, rect.y, rect.w, rect.h);
+          redrawCell();
         } else {
           ctx.filter = 'none';
           ctx.fillStyle = '#2A2926';
@@ -792,6 +793,20 @@ export async function renderVideoStrip(
 
         if (needsFilter) {
           ctx.filter = 'none';
+        }
+
+        if (hasFaceRetouch && drawnSource && redrawCell) {
+          applyFaceRetouchToCanvasCell(
+            ctx,
+            drawnSource,
+            redrawCell,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            options.faceFilterId,
+            true
+          );
         }
 
         if (flashAlpha > 0) {
@@ -883,4 +898,156 @@ export async function renderVideoStrip(
       URL.revokeObjectURL(url);
     }
   }
+}
+
+/**
+ * Transcodes any existing WebM (or non-fast-start) video blob into a universal
+ * fast-start H.264 MP4 so previously saved sessions can be sent cleanly on
+ * Messenger, iMessage, WhatsApp, Instagram, iOS, and Android.
+ */
+export async function transcodeVideoBlobToMp4(
+  sourceBlob: Blob,
+  options?: {signal?: AbortSignal; maxDimension?: number}
+): Promise<RenderedVideoStrip> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    throw new Error('MP4 conversion requires a modern browser with WebCodecs support (Chrome, Edge, Safari 16.4+).');
+  }
+  if (!sourceBlob || sourceBlob.size === 0) {
+    throw new Error('Source video is empty.');
+  }
+
+  const loaded = await loadHiddenVideo(sourceBlob);
+  if (!loaded) {
+    throw new Error('Could not decode existing video clip.');
+  }
+
+  const {video, objectUrl} = loaded;
+  video.loop = false;
+  const maxDim = options?.maxDimension || 720;
+  const srcW = video.videoWidth || 480;
+  const srcH = video.videoHeight || 640;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
+  // H.264 requires even width/height dimensions
+  const width = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+  const height = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', {alpha: false});
+  if (!ctx) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error('Could not initialize canvas for MP4 conversion.');
+  }
+
+  const fps = 18;
+  const frameIntervalSec = 1 / fps;
+  const frameDurationUs = Math.round(frameIntervalSec * 1_000_000);
+  const rawDurationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 2.8;
+  const durationSec = Math.min(8, Math.max(0.5, rawDurationSec));
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+
+  const config = await pickSupportedAvcConfig(width, height, fps, 850_000);
+  if (!config) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error('H.264 MP4 encoding is not supported on this device.');
+  }
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: {codec: 'avc', width, height},
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
+  });
+
+  let encoderError: Error | null = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (err) => {
+      encoderError = err instanceof Error ? err : new Error('H.264 conversion failed.');
+    },
+  });
+
+  const seekTo = (timeSec: number) =>
+    new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        video.removeEventListener('seeked', finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 180);
+      video.addEventListener('seeked', finish, {once: true});
+      try {
+        video.currentTime = Math.min(Math.max(0, timeSec), Math.max(0, durationSec - 0.01));
+      } catch {
+        finish();
+      }
+    });
+
+  try {
+    encoder.configure(config);
+    for (let i = 0; i < totalFrames; i++) {
+      if (encoderError) throw encoderError;
+      if (options?.signal?.aborted) throw createAbortError();
+      await seekTo(i * frameIntervalSec);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(video, 0, 0, width, height);
+      const frame = new VideoFrame(canvas, {
+        timestamp: i * frameDurationUs,
+        duration: frameDurationUs,
+      });
+      try {
+        encoder.encode(frame, {keyFrame: i === 0 || i % fps === 0});
+      } finally {
+        frame.close();
+      }
+    }
+
+    await encoder.flush();
+    if (encoderError) throw encoderError;
+    muxer.finalize();
+
+    const buffer = target.buffer;
+    if (!buffer || buffer.byteLength === 0) {
+      throw new Error('Converted MP4 output was empty.');
+    }
+
+    return {
+      blob: new Blob([buffer], {type: 'video/mp4'}),
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      durationMs: Math.round(durationSec * 1000),
+    };
+  } finally {
+    try {
+      if (encoder.state !== 'closed') encoder.close();
+    } catch {
+      // Ignore close errors
+    }
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // Ignore cleanup errors
+    }
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function transcodeVideoUrlToMp4(
+  videoUrl: string,
+  options?: {signal?: AbortSignal; maxDimension?: number}
+): Promise<RenderedVideoStrip> {
+  const res = await fetch(videoUrl);
+  if (!res.ok) {
+    throw new Error('Could not fetch existing video for conversion.');
+  }
+  const blob = await res.blob();
+  return transcodeVideoBlobToMp4(blob, options);
 }

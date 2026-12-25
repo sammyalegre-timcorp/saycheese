@@ -5,9 +5,13 @@ import {
   type BoothSettings,
   type BoothTheme,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
+import {getOrCreateDeviceId} from './deviceIdentity.ts';
 import {
   loadSessionFromFirestore,
   loadSettingsFromFirestore,
@@ -115,30 +119,56 @@ export async function fetchBoothSettings(): Promise<BoothSettings> {
   return readCachedSettings();
 }
 
-export async function createBoothSession(layoutId: LayoutId): Promise<BoothSession> {
+export async function createBoothSession(
+  layoutId: LayoutId,
+  options?: {
+    deviceId?: string;
+    eventTitle?: string;
+    layoutFooterText?: string;
+    isGuest?: boolean;
+    ownerUid?: string;
+    ownerEmail?: string;
+  }
+): Promise<BoothSession> {
+  const deviceId = options?.deviceId || getOrCreateDeviceId();
   const res = await tryServerFetch('/api/sessions', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({layoutId}),
+    body: JSON.stringify({layoutId, deviceId}),
   });
   if (res && res.ok && isJsonResponse(res)) {
-    return parseJson<BoothSession>(res);
+    const serverSession = await parseJson<BoothSession>(res);
+    return {
+      ...serverSession,
+      deviceId,
+      isGuest: options?.isGuest ?? true,
+      ownerUid: options?.ownerUid || '',
+      ownerEmail: options?.ownerEmail || '',
+      eventTitle: options?.eventTitle || serverSession.eventTitle,
+      layoutFooterText: options?.layoutFooterText ?? serverSession.layoutFooterText,
+      shareUrl: buildSessionShareUrl(serverSession.id, deviceId),
+    };
   }
 
-  // Client-side session creation for Vercel static deployments
+  // Client-side session creation for Vercel static / offline deployments
   const id = createClientSessionId();
   const settings = readCachedSettings();
-  const shareUrl = buildSessionShareUrl(id);
+  const shareUrl = buildSessionShareUrl(id, deviceId);
   const qrDataUrl = await generateQrDataUrl(shareUrl);
   return {
     id,
+    deviceId,
+    isGuest: options?.isGuest ?? true,
+    ownerUid: options?.ownerUid || '',
+    ownerEmail: options?.ownerEmail || '',
     createdAt: new Date().toISOString(),
     layoutId,
     filterId: 'original',
+    faceFilterId: 'none',
     borderColorId: settings.theme?.defaultBorderColor || 'white',
     selectedIndices: [],
-    eventTitle: settings.eventTitle,
-    layoutFooterText: settings.layoutFooterText,
+    eventTitle: options?.eventTitle || settings.eventTitle,
+    layoutFooterText: options?.layoutFooterText ?? settings.layoutFooterText,
     finalPhoto: null,
     photos: [],
     videos: [],
@@ -149,15 +179,18 @@ export async function createBoothSession(layoutId: LayoutId): Promise<BoothSessi
 
 export async function uploadSessionMedia(params: {
   sessionId: string;
+  deviceId?: string;
   kind: 'photo' | 'video' | 'final' | 'final-video';
   blob: Blob;
   filename: string;
   index?: number;
   durationMs?: number;
 }): Promise<{ok: boolean; filename: string; url: string; downloadUrl?: string; localOnly?: boolean}> {
-  // Always keep a fast local copy in IndexedDB for instant same-device preview & download on Vercel
+  const deviceId = params.deviceId || getOrCreateDeviceId();
+  // Always keep a fast local copy in IndexedDB for instant same-device preview & offline gallery
   void saveLocalMedia({
     sessionId: params.sessionId,
+    deviceId,
     kind: params.kind,
     index: params.index,
     filename: params.filename,
@@ -208,13 +241,21 @@ export async function uploadSessionMedia(params: {
 
 export async function finalizeBoothSession(params: {
   sessionId: string;
+  deviceId?: string;
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
+  stripFont?: ThemeFontDisplay;
+  stripFontSize?: FontSizeScale;
   selectedIndices: number[];
   eventTitle?: string;
   layoutFooterText?: string;
+  isGuest?: boolean;
+  ownerUid?: string;
+  ownerEmail?: string;
 }): Promise<BoothSession> {
+  const deviceId = params.deviceId || getOrCreateDeviceId();
   const res = await tryServerFetch(
     `/api/sessions/${encodeURIComponent(params.sessionId)}/finalize`,
     {
@@ -223,6 +264,7 @@ export async function finalizeBoothSession(params: {
       body: JSON.stringify({
         layoutId: params.layoutId,
         filterId: params.filterId,
+        faceFilterId: params.faceFilterId || 'none',
         borderColorId: params.borderColorId,
         selectedIndices: params.selectedIndices,
       }),
@@ -230,25 +272,41 @@ export async function finalizeBoothSession(params: {
   );
   if (res && res.ok && isJsonResponse(res)) {
     const finalized = await parseJson<BoothSession>(res);
-    if (!finalized.shareUrl) {
-      finalized.shareUrl = buildSessionShareUrl(finalized.id);
-    }
-    if (!finalized.qrDataUrl) {
-      finalized.qrDataUrl = await generateQrDataUrl(finalized.shareUrl);
-    }
-    return finalized;
+    const shareUrl = buildSessionShareUrl(finalized.id, deviceId);
+    const qrDataUrl = await generateQrDataUrl(shareUrl);
+    return {
+      ...finalized,
+      deviceId,
+      faceFilterId: params.faceFilterId || 'none',
+      stripFont: params.stripFont,
+      stripFontSize: params.stripFontSize,
+      eventTitle: params.eventTitle || finalized.eventTitle,
+      layoutFooterText: params.layoutFooterText ?? finalized.layoutFooterText,
+      isGuest: params.isGuest ?? true,
+      ownerUid: params.ownerUid || '',
+      ownerEmail: params.ownerEmail || '',
+      shareUrl,
+      qrDataUrl,
+    };
   }
 
-  // Client-side finalization + QR code generation for Vercel static deployments
+  // Client-side finalization + QR code generation for Vercel static / offline deployments
   const settings = readCachedSettings();
-  const shareUrl = buildSessionShareUrl(params.sessionId);
+  const shareUrl = buildSessionShareUrl(params.sessionId, deviceId);
   const qrDataUrl = await generateQrDataUrl(shareUrl);
   return {
     id: params.sessionId,
+    deviceId,
+    isGuest: params.isGuest ?? true,
+    ownerUid: params.ownerUid || '',
+    ownerEmail: params.ownerEmail || '',
     createdAt: new Date().toISOString(),
     layoutId: params.layoutId,
     filterId: params.filterId,
+    faceFilterId: params.faceFilterId || 'none',
     borderColorId: params.borderColorId,
+    stripFont: params.stripFont,
+    stripFontSize: params.stripFontSize,
     selectedIndices: params.selectedIndices,
     eventTitle: params.eventTitle || settings.eventTitle,
     layoutFooterText: params.layoutFooterText ?? settings.layoutFooterText,
@@ -264,16 +322,31 @@ export async function finalizeBoothSession(params: {
   };
 }
 
-export async function fetchBoothSession(sessionId: string): Promise<BoothSession> {
+export async function fetchBoothSession(
+  sessionId: string,
+  hintDeviceId?: string
+): Promise<BoothSession> {
+  // Always prefer Firestore/IndexedDB first when a device folder hint exists or when offline
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const offline = await loadSessionFromFirestore(sessionId, hintDeviceId);
+    if (offline) return offline;
+  }
+
   const res = await tryServerFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
     cache: 'no-store',
   });
   if (res && res.ok && isJsonResponse(res)) {
-    return parseJson<BoothSession>(res);
+    const serverSession = await parseJson<BoothSession>(res);
+    // Also merge any newer Firestore MP4 conversion or metadata if available
+    const remote = await loadSessionFromFirestore(sessionId, hintDeviceId).catch(() => null);
+    if (remote?.finalVideo && remote.finalVideo.mimeType.includes('mp4')) {
+      return {...serverSession, ...remote, finalPhoto: remote.finalPhoto || serverSession.finalPhoto};
+    }
+    return serverSession;
   }
 
   // Load cross-device media from Firestore + same-device IndexedDB fallback
-  const hydrated = await loadSessionFromFirestore(sessionId);
+  const hydrated = await loadSessionFromFirestore(sessionId, hintDeviceId);
   if (hydrated) {
     return hydrated;
   }

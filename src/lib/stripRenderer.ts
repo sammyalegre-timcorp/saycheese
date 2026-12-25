@@ -1,13 +1,19 @@
 import {
   getBorderColorById,
   getFilterById,
+  getFontSizeMultiplier,
+  getFontStack,
   getLayoutById,
   getStripMetrics,
   splitFooterLines,
   type BorderColorId,
+  type FaceFilterId,
   type FilterId,
+  type FontSizeScale,
   type LayoutId,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
+import {applyFaceRetouchToCanvasCell, combineCssFilters} from './faceFilters.ts';
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -67,11 +73,13 @@ function drawRoundedRect(
 export interface RenderStripOptions {
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
   imageSources: string[];
   eventTitle: string;
   footerText: string;
-  fontDisplay?: string;
+  fontDisplay?: ThemeFontDisplay | string;
+  fontSizeScale?: FontSizeScale;
 }
 
 export async function renderFinalStrip(
@@ -133,9 +141,21 @@ export async function renderFinalStrip(
 
     const img = loadedImages[i];
     if (img) {
-      ctx.filter = filter.cssFilter;
+      const combinedFilter = combineCssFilters(filter.cssFilter, options.faceFilterId);
+      ctx.filter = combinedFilter;
       drawCoverImage(ctx, img, x, y, cellW, cellH);
       ctx.filter = 'none';
+      applyFaceRetouchToCanvasCell(
+        ctx,
+        img,
+        () => drawCoverImage(ctx, img, x, y, cellW, cellH),
+        x,
+        y,
+        cellW,
+        cellH,
+        options.faceFilterId,
+        false
+      );
     } else {
       ctx.fillStyle = '#2A2926';
       ctx.fillRect(x, y, cellW, cellH);
@@ -144,12 +164,15 @@ export async function renderFinalStrip(
   }
 
   // Event title & multi-line footer text centered comfortably inside the generous lower mat
+  const fontScale = getFontSizeMultiplier(options.fontSizeScale);
+  const titlePx = Math.round(metrics.titleFontSize * fontScale);
+  const subPx = Math.round(metrics.subtitleFontSize * fontScale);
   const centerX = canvas.width / 2;
   const footerTopY = canvas.height - footerHeight;
   const footerLines = splitFooterLines(options.footerText);
   const extraLines = Math.max(0, footerLines.length - 1);
-  const lineStepY = Math.round(metrics.subtitleFontSize * 1.48);
-  const blockLiftY = Math.min(48, Math.round(extraLines * lineStepY * 0.48));
+  const lineStepY = Math.round(subPx * 1.48);
+  const blockLiftY = Math.min(54, Math.round(extraLines * lineStepY * 0.48));
   const titleY = footerTopY + metrics.titleOffsetY - blockLiftY;
   const dividerY = Math.max(footerTopY + 34, footerTopY + metrics.dividerOffsetY - blockLiftY);
 
@@ -164,9 +187,9 @@ export async function renderFinalStrip(
   ctx.globalAlpha = 1;
 
   // Event Title
-  const fontFamily = options.fontDisplay || 'Fraunces';
+  const fontStack = getFontStack(options.fontDisplay);
   ctx.fillStyle = border.textColor;
-  ctx.font = `600 ${metrics.titleFontSize}px "${fontFamily}", Georgia, serif`;
+  ctx.font = `600 ${titlePx}px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const maxTextWidth = canvas.width - padX * 2;
@@ -176,12 +199,13 @@ export async function renderFinalStrip(
   // Footer lines
   if (footerLines.length > 0) {
     ctx.fillStyle = border.subTextColor;
-    ctx.font = `500 ${metrics.subtitleFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.font = `500 ${subPx}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    const subStartOffset = Math.max(metrics.subtitleGapY, Math.round(titlePx * 0.92));
     footerLines.forEach((line, idx) => {
       ctx.fillText(
         line,
         centerX,
-        titleY + metrics.subtitleGapY + idx * lineStepY,
+        titleY + subStartOffset + idx * lineStepY,
         maxTextWidth
       );
     });

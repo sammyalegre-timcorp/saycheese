@@ -10,30 +10,50 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
 } from 'firebase/firestore';
-import type {
-  BoothSession,
-  BoothSettings,
-  BorderColorId,
-  FilterId,
-  LayoutId,
-  SessionMediaFile,
+import {
+  GUEST_RETENTION_DAYS,
+  type BoothSession,
+  type BoothSettings,
+  type BorderColorId,
+  type FaceFilterId,
+  type FilterId,
+  type FontSizeScale,
+  type LayoutId,
+  type SessionMediaFile,
+  type ThemeFontDisplay,
 } from '../shared/types.ts';
-import {db, handleFirestoreError, OperationType} from './firebase.ts';
-import {getLocalSessionMedia} from './localMediaStore.ts';
+import {getOrCreateDeviceId} from './deviceIdentity.ts';
+import {auth, db, handleFirestoreError, OperationType} from './firebase.ts';
+import {
+  getLocalSessionMedia,
+  listLocalDeviceSessions,
+  saveLocalSessionMeta,
+} from './localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from './qr.ts';
 
-const SESSIONS_COLLECTION = 'sessions';
+const DEVICES_COLLECTION = 'devices';
+const LEGACY_SESSIONS_COLLECTION = 'sessions';
 const SETTINGS_DOC_PATH = 'booth';
 const MAX_ASSET_DATA_URL_LEN = 940_000;
 
 export interface FirestoreSessionDoc {
   id: string;
+  deviceId?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  isGuest?: boolean;
+  expiresAt?: string;
+  deletedAt?: string;
   eventTitle: string;
   layoutFooterText: string;
   layoutId: LayoutId;
   filterId: FilterId;
+  faceFilterId?: FaceFilterId;
   borderColorId: BorderColorId;
+  stripFont?: ThemeFontDisplay;
+  stripFontSize?: FontSizeScale;
   selectedIndices: number[];
   photoCount: number;
   videoCount: number;
@@ -44,6 +64,13 @@ export interface FirestoreSessionDoc {
   videoUrls: string[];
   createdAt: Timestamp | string;
   updatedAt: Timestamp | string;
+}
+
+export interface DeviceFolderSummary {
+  deviceId: string;
+  label: string;
+  sessionCount: number;
+  lastSeenAt: string;
 }
 
 interface FirestoreAssetDoc {
@@ -75,7 +102,13 @@ function extractFilename(url: string, fallback: string): string {
   return last ? decodeURIComponent(last) : fallback;
 }
 
-function docToBoothSession(data: FirestoreSessionDoc): BoothSession {
+function isExpiredGuestSession(s: BoothSession): boolean {
+  if (!s.isGuest || !s.expiresAt) return false;
+  const ts = Date.parse(s.expiresAt);
+  return Number.isFinite(ts) && ts < Date.now();
+}
+
+function docToBoothSession(data: FirestoreSessionDoc, fallbackDeviceId?: string): BoothSession {
   const createdIso =
     data.createdAt instanceof Timestamp
       ? data.createdAt.toDate().toISOString()
@@ -85,10 +118,19 @@ function docToBoothSession(data: FirestoreSessionDoc): BoothSession {
 
   return {
     id: data.id,
+    deviceId: data.deviceId || fallbackDeviceId || 'legacy',
+    ownerUid: data.ownerUid || '',
+    ownerEmail: data.ownerEmail || '',
+    isGuest: data.isGuest === true,
+    expiresAt: data.expiresAt || null,
+    deletedAt: data.deletedAt || null,
     createdAt: createdIso,
     layoutId: data.layoutId,
     filterId: data.filterId,
+    faceFilterId: data.faceFilterId || 'none',
     borderColorId: data.borderColorId,
+    stripFont: data.stripFont,
+    stripFontSize: data.stripFontSize,
     selectedIndices: Array.isArray(data.selectedIndices) ? data.selectedIndices : [],
     eventTitle: data.eventTitle || 'Event Photo Booth',
     layoutFooterText: data.layoutFooterText || '',
@@ -111,8 +153,8 @@ function docToBoothSession(data: FirestoreSessionDoc): BoothSession {
     })),
     videos: (data.videoUrls || []).map((url, idx) => ({
       index: idx,
-      filename: extractFilename(url, `video-${idx}.webm`),
-      mimeType: 'video/webm',
+      filename: extractFilename(url, `video-${idx}.mp4`),
+      mimeType: url.includes('.webm') ? 'video/webm' : 'video/mp4',
       size: 0,
       url,
       downloadUrl: `${url}?download=1`,
@@ -170,7 +212,6 @@ async function compressImageBlobToDataUrl(
         };
       }
 
-      // Retry slightly smaller if still over cap
       const retryUrl = canvas.toDataURL('image/jpeg', Math.max(0.5, quality - 0.2));
       if (retryUrl.length <= MAX_ASSET_DATA_URL_LEN) {
         return {
@@ -188,14 +229,42 @@ async function compressImageBlobToDataUrl(
   }
 }
 
+function getDeviceFriendlyLabel(): string {
+  if (typeof navigator === 'undefined') return 'Booth Device';
+  const ua = navigator.userAgent;
+  if (/iPad/i.test(ua)) return 'iPad Booth';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Android Phone' : 'Android Tablet';
+  if (/Mac/i.test(ua)) return 'Mac Studio';
+  if (/Win/i.test(ua)) return 'Windows Booth';
+  return 'Web Booth';
+}
+
+function getSessionAssetsCollectionRef(sessionId: string, deviceId?: string) {
+  if (deviceId && deviceId !== 'legacy') {
+    return collection(db, DEVICES_COLLECTION, deviceId, 'sessions', sessionId, 'assets');
+  }
+  return collection(db, LEGACY_SESSIONS_COLLECTION, sessionId, 'assets');
+}
+
+function getSessionDocRef(sessionId: string, deviceId?: string) {
+  if (deviceId && deviceId !== 'legacy') {
+    return doc(db, DEVICES_COLLECTION, deviceId, 'sessions', sessionId);
+  }
+  return doc(db, LEGACY_SESSIONS_COLLECTION, sessionId);
+}
+
 export async function saveSessionAssetToFirestore(params: {
   sessionId: string;
+  deviceId?: string;
   kind: 'final' | 'final-video' | 'photo' | 'video';
   index?: number;
   filename: string;
   blob: Blob;
   durationMs?: number;
+  isLegacy?: boolean;
 }): Promise<boolean> {
+  const deviceId = params.isLegacy ? undefined : params.deviceId || getOrCreateDeviceId();
   const isSingle = params.kind === 'final' || params.kind === 'final-video';
   const idx = isSingle ? 0 : Math.min(8, Math.max(0, Math.round(params.index ?? 0)));
   const assetId = isSingle ? params.kind : `${params.kind}-${idx}`;
@@ -220,7 +289,6 @@ export async function saveSessionAssetToFirestore(params: {
     approxSize = compressed.size;
     filename = `photo-${idx}.jpg`;
   } else {
-    // Only sync compact video files directly into Firestore subcollection docs (< 1 MB limit)
     if (params.blob.size > 700_000) {
       return false;
     }
@@ -231,7 +299,6 @@ export async function saveSessionAssetToFirestore(params: {
     if (dataUrl.length > MAX_ASSET_DATA_URL_LEN) {
       return false;
     }
-    // Strip codec params from data URL header so it strictly matches Firestore mime validation
     const commaIdx = dataUrl.indexOf(',');
     if (commaIdx > 0) {
       const base64Part = dataUrl.slice(commaIdx + 1);
@@ -239,7 +306,10 @@ export async function saveSessionAssetToFirestore(params: {
     }
   }
 
-  const docRef = doc(db, SESSIONS_COLLECTION, params.sessionId, 'assets', assetId);
+  const targetRef = params.isLegacy
+    ? doc(db, LEGACY_SESSIONS_COLLECTION, params.sessionId, 'assets', assetId)
+    : doc(db, DEVICES_COLLECTION, deviceId!, 'sessions', params.sessionId, 'assets', assetId);
+
   const payload: Record<string, unknown> = {
     kind: params.kind,
     index: idx,
@@ -261,7 +331,7 @@ export async function saveSessionAssetToFirestore(params: {
   }
 
   try {
-    await setDoc(docRef, payload);
+    await setDoc(targetRef, payload);
     return true;
   } catch (error) {
     console.warn(`Could not save session asset ${assetId}:`, error);
@@ -271,10 +341,45 @@ export async function saveSessionAssetToFirestore(params: {
 
 export async function saveSessionToFirestore(
   session: BoothSession,
-  countsOverride?: {photoCount?: number; videoCount?: number}
+  countsOverride?: {photoCount?: number; videoCount?: number; isGuest?: boolean}
 ): Promise<void> {
-  const path = `${SESSIONS_COLLECTION}/${session.id}`;
-  const docRef = doc(db, SESSIONS_COLLECTION, session.id);
+  const deviceId = session.deviceId && session.deviceId !== 'legacy'
+    ? session.deviceId
+    : getOrCreateDeviceId();
+
+  const currentUser = auth.currentUser;
+  const isGuest = countsOverride?.isGuest ?? session.isGuest ?? !currentUser;
+  const ownerUid = currentUser?.uid || session.ownerUid || '';
+  const ownerEmail = currentUser?.email || session.ownerEmail || '';
+  const expiresAt = isGuest
+    ? session.expiresAt || new Date(Date.now() + GUEST_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
+    : '';
+
+  const path = `${DEVICES_COLLECTION}/${deviceId}/sessions/${session.id}`;
+  const deviceDocRef = doc(db, DEVICES_COLLECTION, deviceId);
+  const docRef = doc(db, DEVICES_COLLECTION, deviceId, 'sessions', session.id);
+
+  // Also cache locally in IndexedDB for offline gallery access
+  void saveLocalSessionMeta({
+    id: session.id,
+    deviceId,
+    ownerUid,
+    ownerEmail,
+    isGuest,
+    expiresAt: expiresAt || null,
+    deletedAt: session.deletedAt || null,
+    createdAt: session.createdAt,
+    eventTitle: session.eventTitle,
+    layoutFooterText: session.layoutFooterText,
+    layoutId: session.layoutId,
+    filterId: session.filterId,
+    faceFilterId: session.faceFilterId || 'none',
+    borderColorId: session.borderColorId,
+    stripFont: session.stripFont,
+    stripFontSize: session.stripFontSize,
+    selectedIndices: session.selectedIndices,
+    shareUrl: session.shareUrl || buildSessionShareUrl(session.id, deviceId),
+  });
 
   const photoUrls = sanitizeUrlList(session.photos.map((p) => p.url), 9);
   const videoUrls = sanitizeUrlList(session.videos.map((v) => v.url), 9);
@@ -298,7 +403,7 @@ export async function saveSessionToFirestore(
       session.finalPhoto.downloadUrl.startsWith('https://'))
       ? session.finalPhoto.downloadUrl
       : '';
-  const rawShareUrl = session.shareUrl || buildSessionShareUrl(session.id);
+  const rawShareUrl = session.shareUrl || buildSessionShareUrl(session.id, deviceId);
   const shareUrl =
     rawShareUrl.length <= 512 &&
     (rawShareUrl.startsWith('http://') || rawShareUrl.startsWith('https://'))
@@ -314,12 +419,19 @@ export async function saveSessionToFirestore(
     Math.max(0, Math.round(countsOverride?.videoCount ?? Math.max(videoUrls.length, session.videos.length)))
   );
 
-  const basePayload = {
+  const basePayload: Record<string, unknown> = {
     id: session.id.slice(0, 48),
+    deviceId: deviceId.slice(0, 48),
+    ownerUid: ownerUid.slice(0, 128),
+    ownerEmail: ownerEmail.slice(0, 160),
+    isGuest,
+    expiresAt,
+    deletedAt: session.deletedAt || '',
     eventTitle: clampString(session.eventTitle, 80, 'Event Photo Booth') || 'Event Photo Booth',
     layoutFooterText: clampString(session.layoutFooterText, 240, ''),
     layoutId: session.layoutId,
     filterId: session.filterId,
+    faceFilterId: session.faceFilterId || 'none',
     borderColorId: session.borderColorId,
     selectedIndices,
     photoCount,
@@ -331,7 +443,21 @@ export async function saveSessionToFirestore(
     videoUrls,
   };
 
+  if (session.stripFont) basePayload.stripFont = session.stripFont;
+  if (session.stripFontSize) basePayload.stripFontSize = session.stripFontSize;
+
   try {
+    // Ensure device folder exists so Admin can browse devices cleanly
+    await setDoc(
+      deviceDocRef,
+      {
+        deviceId: deviceId.slice(0, 48),
+        label: getDeviceFriendlyLabel(),
+        lastSeenAt: serverTimestamp(),
+      },
+      {merge: true}
+    );
+
     const existingSnap = await getDoc(docRef);
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
@@ -352,108 +478,79 @@ export async function saveSessionToFirestore(
   }
 }
 
-export async function loadSessionFromFirestore(sessionId: string): Promise<BoothSession | null> {
+async function hydrateSessionAssets(
+  base: BoothSession,
+  deviceId?: string
+): Promise<BoothSession> {
+  const localMedia = await getLocalSessionMedia(base.id);
+  const photosByIndex = new Map<number, SessionMediaFile>();
+  for (const p of base.photos) photosByIndex.set(p.index, p);
+  const videosByIndex = new Map<number, SessionMediaFile>();
+  for (const v of base.videos) videosByIndex.set(v.index, v);
+
   try {
-    const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-    const snap = await getDoc(docRef);
-
-    // Load any locally stored IndexedDB blobs on the same device as a fallback
-    const localMedia = await getLocalSessionMedia(sessionId);
-
-    if (!snap.exists() && localMedia.length === 0) {
-      return null;
-    }
-
-    const base: BoothSession = snap.exists()
-      ? docToBoothSession(snap.data() as FirestoreSessionDoc)
-      : {
-          id: sessionId,
-          createdAt: new Date().toISOString(),
-          layoutId: 'strip-4',
-          filterId: 'original',
-          borderColorId: 'white',
-          selectedIndices: [],
-          eventTitle: 'Event Photo Booth',
-          layoutFooterText: '',
-          finalPhoto: null,
-          photos: [],
-          videos: [],
-          shareUrl: buildSessionShareUrl(sessionId),
-        };
-
-    // Hydrate cross-device media from Firestore assets subcollection
-    const photosByIndex = new Map<number, SessionMediaFile>();
-    for (const p of base.photos) {
-      photosByIndex.set(p.index, p);
-    }
-    const videosByIndex = new Map<number, SessionMediaFile>();
-    for (const v of base.videos) {
-      videosByIndex.set(v.index, v);
-    }
-
-    try {
-      const assetsQuery = query(
-        collection(db, SESSIONS_COLLECTION, sessionId, 'assets'),
-        limit(25)
-      );
-      const assetsSnap = await getDocs(assetsQuery);
-      for (const d of assetsSnap.docs) {
-        const asset = d.data() as FirestoreAssetDoc;
-        if (!asset?.dataUrl) continue;
-        if (asset.kind === 'final') {
-          base.finalPhoto = {
-            filename: asset.filename || 'final.jpg',
-            mimeType: asset.mimeType || 'image/jpeg',
-            size: asset.size || 0,
-            url: asset.dataUrl,
-            downloadUrl: asset.dataUrl,
-          };
-        } else if (asset.kind === 'final-video') {
-          base.finalVideo = {
-            filename: asset.filename || 'final-video.webm',
-            mimeType: asset.mimeType || 'video/webm',
-            size: asset.size || 0,
-            durationMs: asset.durationMs,
-            url: asset.dataUrl,
-            downloadUrl: asset.dataUrl,
-          };
-        } else if (asset.kind === 'photo') {
-          photosByIndex.set(asset.index, {
-            index: asset.index,
-            filename: asset.filename || `photo-${asset.index}.jpg`,
-            mimeType: asset.mimeType || 'image/jpeg',
-            size: asset.size || 0,
-            url: asset.dataUrl,
-            downloadUrl: asset.dataUrl,
-          });
-        } else if (asset.kind === 'video') {
-          videosByIndex.set(asset.index, {
-            index: asset.index,
-            filename: asset.filename || `video-${asset.index}.webm`,
-            mimeType: asset.mimeType || 'video/webm',
-            size: asset.size || 0,
-            durationMs: asset.durationMs,
-            url: asset.dataUrl,
-            downloadUrl: asset.dataUrl,
-          });
-        }
-      }
-    } catch {
-      // Proceed with available metadata/local media
-    }
-
-    // Prefer IndexedDB full-resolution blobs on the originating booth device
-    for (const rec of localMedia) {
-      const blobUrl = URL.createObjectURL(rec.blob);
-      if (rec.kind === 'final') {
+    const assetsQuery = query(getSessionAssetsCollectionRef(base.id, deviceId), limit(25));
+    const assetsSnap = await getDocs(assetsQuery);
+    for (const d of assetsSnap.docs) {
+      const asset = d.data() as FirestoreAssetDoc;
+      if (!asset?.dataUrl) continue;
+      if (asset.kind === 'final') {
         base.finalPhoto = {
-          filename: rec.filename,
-          mimeType: rec.mimeType,
-          size: rec.size,
-          url: blobUrl,
-          downloadUrl: blobUrl,
+          filename: asset.filename || 'final.jpg',
+          mimeType: asset.mimeType || 'image/jpeg',
+          size: asset.size || 0,
+          url: asset.dataUrl,
+          downloadUrl: asset.dataUrl,
         };
-      } else if (rec.kind === 'final-video') {
+      } else if (asset.kind === 'final-video') {
+        base.finalVideo = {
+          filename: asset.filename || (asset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
+          mimeType: asset.mimeType || 'video/mp4',
+          size: asset.size || 0,
+          durationMs: asset.durationMs,
+          url: asset.dataUrl,
+          downloadUrl: asset.dataUrl,
+        };
+      } else if (asset.kind === 'photo') {
+        photosByIndex.set(asset.index, {
+          index: asset.index,
+          filename: asset.filename || `photo-${asset.index}.jpg`,
+          mimeType: asset.mimeType || 'image/jpeg',
+          size: asset.size || 0,
+          url: asset.dataUrl,
+          downloadUrl: asset.dataUrl,
+        });
+      } else if (asset.kind === 'video') {
+        videosByIndex.set(asset.index, {
+          index: asset.index,
+          filename: asset.filename || `video-${asset.index}.webm`,
+          mimeType: asset.mimeType || 'video/webm',
+          size: asset.size || 0,
+          durationMs: asset.durationMs,
+          url: asset.dataUrl,
+          downloadUrl: asset.dataUrl,
+        });
+      }
+    }
+  } catch {
+    // Offline or permission-limited: proceed with local media cache
+  }
+
+  for (const rec of localMedia) {
+    const blobUrl = URL.createObjectURL(rec.blob);
+    if (rec.kind === 'final') {
+      base.finalPhoto = {
+        filename: rec.filename,
+        mimeType: rec.mimeType,
+        size: rec.size,
+        url: blobUrl,
+        downloadUrl: blobUrl,
+      };
+    } else if (rec.kind === 'final-video') {
+      // Only prefer local copy over Firestore copy if local is MP4 or remote is missing
+      const remoteIsMp4 = (base.finalVideo?.mimeType || '').includes('mp4');
+      const localIsMp4 = rec.mimeType.includes('mp4');
+      if (!base.finalVideo || localIsMp4 || !remoteIsMp4) {
         base.finalVideo = {
           filename: rec.filename,
           mimeType: rec.mimeType,
@@ -462,67 +559,363 @@ export async function loadSessionFromFirestore(sessionId: string): Promise<Booth
           url: blobUrl,
           downloadUrl: blobUrl,
         };
-      } else if (rec.kind === 'photo') {
-        photosByIndex.set(rec.index, {
-          index: rec.index,
-          filename: rec.filename,
-          mimeType: rec.mimeType,
-          size: rec.size,
-          url: blobUrl,
-          downloadUrl: blobUrl,
-        });
-      } else if (rec.kind === 'video') {
-        videosByIndex.set(rec.index, {
-          index: rec.index,
-          filename: rec.filename,
-          mimeType: rec.mimeType,
-          size: rec.size,
-          durationMs: rec.durationMs,
-          url: blobUrl,
-          downloadUrl: blobUrl,
-        });
+      }
+    } else if (rec.kind === 'photo') {
+      photosByIndex.set(rec.index, {
+        index: rec.index,
+        filename: rec.filename,
+        mimeType: rec.mimeType,
+        size: rec.size,
+        url: blobUrl,
+        downloadUrl: blobUrl,
+      });
+    } else if (rec.kind === 'video') {
+      videosByIndex.set(rec.index, {
+        index: rec.index,
+        filename: rec.filename,
+        mimeType: rec.mimeType,
+        size: rec.size,
+        durationMs: rec.durationMs,
+        url: blobUrl,
+        downloadUrl: blobUrl,
+      });
+    }
+  }
+
+  base.photos = Array.from(photosByIndex.values()).sort((a, b) => a.index - b.index);
+  base.videos = Array.from(videosByIndex.values()).sort((a, b) => a.index - b.index);
+  base.shareUrl = base.shareUrl || buildSessionShareUrl(base.id, deviceId);
+  base.qrDataUrl = await generateQrDataUrl(base.shareUrl);
+  return base;
+}
+
+async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
+  if (s.finalPhoto?.url) return s;
+  try {
+    const localMedia = await getLocalSessionMedia(s.id);
+    const localFinal = localMedia.find((m) => m.kind === 'final');
+    if (localFinal) {
+      const url = URL.createObjectURL(localFinal.blob);
+      const localVid = localMedia.find((m) => m.kind === 'final-video');
+      return {
+        ...s,
+        finalPhoto: {
+          filename: localFinal.filename,
+          mimeType: localFinal.mimeType,
+          size: localFinal.size,
+          url,
+          downloadUrl: url,
+        },
+        finalVideo: localVid
+          ? {
+              filename: localVid.filename,
+              mimeType: localVid.mimeType,
+              size: localVid.size,
+              durationMs: localVid.durationMs,
+              url: URL.createObjectURL(localVid.blob),
+            }
+          : s.finalVideo,
+      };
+    }
+
+    const assetRef = doc(
+      getSessionAssetsCollectionRef(s.id, s.deviceId),
+      'final'
+    );
+    const snap = await getDoc(assetRef);
+    let finalPhoto = s.finalPhoto;
+    if (snap.exists()) {
+      const asset = snap.data() as FirestoreAssetDoc;
+      if (asset?.dataUrl) {
+        finalPhoto = {
+          filename: asset.filename || 'final.jpg',
+          mimeType: asset.mimeType || 'image/jpeg',
+          size: asset.size || 0,
+          url: asset.dataUrl,
+          downloadUrl: asset.dataUrl,
+        };
       }
     }
 
-    base.photos = Array.from(photosByIndex.values()).sort((a, b) => a.index - b.index);
-    base.videos = Array.from(videosByIndex.values()).sort((a, b) => a.index - b.index);
-    base.shareUrl = base.shareUrl || buildSessionShareUrl(sessionId);
-    base.qrDataUrl = await generateQrDataUrl(base.shareUrl);
-    return base;
+    // Also grab lightweight final-video metadata so Admin/Gallery can show WebM->MP4 status badge
+    const vidRef = doc(
+      getSessionAssetsCollectionRef(s.id, s.deviceId),
+      'final-video'
+    );
+    const vidSnap = await getDoc(vidRef);
+    let finalVideo = s.finalVideo;
+    if (vidSnap.exists()) {
+      const vAsset = vidSnap.data() as FirestoreAssetDoc;
+      if (vAsset?.dataUrl) {
+        finalVideo = {
+          filename: vAsset.filename || (vAsset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
+          mimeType: vAsset.mimeType || 'video/webm',
+          size: vAsset.size || 0,
+          durationMs: vAsset.durationMs,
+          url: vAsset.dataUrl,
+          downloadUrl: vAsset.dataUrl,
+        };
+      }
+    }
+
+    return {...s, finalPhoto, finalVideo};
+  } catch {
+    return s;
+  }
+}
+
+export async function loadSessionFromFirestore(
+  sessionId: string,
+  hintDeviceId?: string
+): Promise<BoothSession | null> {
+  try {
+    // 1. Check hinted device folder first
+    const candidateDeviceIds = Array.from(
+      new Set([hintDeviceId, getOrCreateDeviceId()].filter((x): x is string => Boolean(x && x !== 'legacy')))
+    );
+
+    for (const devId of candidateDeviceIds) {
+      try {
+        const snap = await getDoc(doc(db, DEVICES_COLLECTION, devId, 'sessions', sessionId));
+        if (snap.exists()) {
+          const base = docToBoothSession(snap.data() as FirestoreSessionDoc, devId);
+          return await hydrateSessionAssets(base, devId);
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+
+    // 2. Fallback to legacy top-level /sessions/{sessionId}
+    try {
+      const legacySnap = await getDoc(doc(db, LEGACY_SESSIONS_COLLECTION, sessionId));
+      if (legacySnap.exists()) {
+        const base = docToBoothSession(legacySnap.data() as FirestoreSessionDoc, 'legacy');
+        return await hydrateSessionAssets(base, 'legacy');
+      }
+    } catch {
+      // Offline / not found
+    }
+
+    // 3. Offline fallback from IndexedDB on the originating device
+    const localMedia = await getLocalSessionMedia(sessionId);
+    const localSessions = await listLocalDeviceSessions(getOrCreateDeviceId());
+    const localMeta = localSessions.find((s) => s.id === sessionId);
+    if (localMedia.length > 0 || localMeta) {
+      const base: BoothSession = {
+        id: sessionId,
+        deviceId: localMeta?.deviceId || getOrCreateDeviceId(),
+        ownerUid: localMeta?.ownerUid || '',
+        ownerEmail: localMeta?.ownerEmail || '',
+        isGuest: localMeta?.isGuest ?? true,
+        expiresAt: localMeta?.expiresAt || null,
+        deletedAt: localMeta?.deletedAt || null,
+        createdAt: localMeta?.createdAt || new Date().toISOString(),
+        layoutId: (localMeta?.layoutId as LayoutId) || 'strip-4',
+        filterId: (localMeta?.filterId as FilterId) || 'original',
+        faceFilterId: (localMeta?.faceFilterId as FaceFilterId) || 'none',
+        borderColorId: (localMeta?.borderColorId as BorderColorId) || 'white',
+        stripFont: localMeta?.stripFont as ThemeFontDisplay | undefined,
+        stripFontSize: localMeta?.stripFontSize as FontSizeScale | undefined,
+        selectedIndices: localMeta?.selectedIndices || [],
+        eventTitle: localMeta?.eventTitle || 'Event Photo Booth',
+        layoutFooterText: localMeta?.layoutFooterText || '',
+        finalPhoto: null,
+        photos: [],
+        videos: [],
+        shareUrl: localMeta?.shareUrl || buildSessionShareUrl(sessionId, localMeta?.deviceId),
+      };
+      return await hydrateSessionAssets(base, base.deviceId);
+    }
+
+    return null;
   } catch (error) {
     console.warn('Could not load session from Firestore:', error);
     return null;
   }
 }
 
-export async function listFirestoreSessions(maxCount = 50): Promise<BoothSession[]> {
+/**
+ * Lists ONLY sessions taken on the current device (merged with offline IndexedDB records).
+ */
+export async function listMyDeviceSessions(deviceId?: string): Promise<BoothSession[]> {
+  const myDeviceId = deviceId || getOrCreateDeviceId();
+  const byId = new Map<string, BoothSession>();
+
+  // 1. Offline IndexedDB sessions for this device first (instant!)
+  const localMetas = await listLocalDeviceSessions(myDeviceId);
+  for (const m of localMetas) {
+    if (m.deletedAt) continue;
+    byId.set(m.id, {
+      id: m.id,
+      deviceId: m.deviceId,
+      ownerUid: m.ownerUid || '',
+      ownerEmail: m.ownerEmail || '',
+      isGuest: m.isGuest ?? true,
+      expiresAt: m.expiresAt || null,
+      deletedAt: m.deletedAt || null,
+      createdAt: m.createdAt,
+      layoutId: m.layoutId as LayoutId,
+      filterId: m.filterId as FilterId,
+      faceFilterId: (m.faceFilterId as FaceFilterId) || 'none',
+      borderColorId: m.borderColorId as BorderColorId,
+      stripFont: m.stripFont as ThemeFontDisplay | undefined,
+      stripFontSize: m.stripFontSize as FontSizeScale | undefined,
+      selectedIndices: m.selectedIndices || [],
+      eventTitle: m.eventTitle,
+      layoutFooterText: m.layoutFooterText,
+      finalPhoto: null,
+      photos: [],
+      videos: [],
+      shareUrl: m.shareUrl || buildSessionShareUrl(m.id, myDeviceId),
+    });
+  }
+
+  // 2. Sync remote Firestore records for THIS device folder only
   try {
     const q = query(
-      collection(db, SESSIONS_COLLECTION),
+      collection(db, DEVICES_COLLECTION, myDeviceId, 'sessions'),
       orderBy('createdAt', 'desc'),
-      limit(Math.min(100, Math.max(1, maxCount)))
+      limit(60)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => docToBoothSession(d.data() as FirestoreSessionDoc));
+    for (const d of snap.docs) {
+      const s = docToBoothSession(d.data() as FirestoreSessionDoc, myDeviceId);
+      if (s.deletedAt || isExpiredGuestSession(s)) continue;
+      byId.set(s.id, s);
+    }
+  } catch {
+    // Offline or no sessions yet
+  }
+
+  const sorted = Array.from(byId.values()).sort((a, b) =>
+    a.createdAt < b.createdAt ? 1 : -1
+  );
+
+  // Hydrate actual photo strip preview thumbnails for the gallery
+  const hydrated = await Promise.all(sorted.slice(0, 40).map((s) => hydratePreviewThumb(s)));
+  return hydrated;
+}
+
+/**
+ * Admin-only: Lists ALL device folders, all sessions across devices, and legacy sessions.
+ */
+export async function listAllDevicesAndSessionsForAdmin(): Promise<{
+  devices: DeviceFolderSummary[];
+  sessions: BoothSession[];
+}> {
+  const devices: DeviceFolderSummary[] = [];
+  const allSessions: BoothSession[] = [];
+
+  try {
+    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(50)));
+    for (const d of devSnap.docs) {
+      const data = d.data();
+      const devId = d.id;
+      const lastSeen =
+        data.lastSeenAt instanceof Timestamp
+          ? data.lastSeenAt.toDate().toISOString()
+          : new Date().toISOString();
+
+      let devSessionCount = 0;
+      try {
+        const sSnap = await getDocs(
+          query(
+            collection(db, DEVICES_COLLECTION, devId, 'sessions'),
+            orderBy('createdAt', 'desc'),
+            limit(60)
+          )
+        );
+        devSessionCount = sSnap.size;
+        for (const sd of sSnap.docs) {
+          allSessions.push(docToBoothSession(sd.data() as FirestoreSessionDoc, devId));
+        }
+      } catch {
+        // Ignore individual device read failures
+      }
+
+      devices.push({
+        deviceId: devId,
+        label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
+        sessionCount: devSessionCount,
+        lastSeenAt: lastSeen,
+      });
+    }
+  } catch (err) {
+    console.warn('Could not list devices for admin:', err);
+  }
+
+  // Also include legacy top-level /sessions so Admin can view, convert to MP4, or recover them
+  try {
+    const legacySnap = await getDocs(
+      query(collection(db, LEGACY_SESSIONS_COLLECTION), orderBy('createdAt', 'desc'), limit(80))
+    );
+    if (legacySnap.size > 0) {
+      devices.push({
+        deviceId: 'legacy',
+        label: 'Earlier Booth Sessions',
+        sessionCount: legacySnap.size,
+        lastSeenAt: new Date().toISOString(),
+      });
+      for (const d of legacySnap.docs) {
+        allSessions.push(docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy'));
+      }
+    }
+  } catch {
+    // Non-admin or no legacy sessions
+  }
+
+  const sorted = allSessions.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const hydrated = await Promise.all(sorted.slice(0, 80).map((s) => hydratePreviewThumb(s)));
+  return {devices, sessions: hydrated};
+}
+
+export async function softDeleteFirestoreSession(
+  sessionId: string,
+  deviceId?: string
+): Promise<void> {
+  const ref = getSessionDocRef(sessionId, deviceId);
+  try {
+    await updateDoc(ref, {
+      deletedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, SESSIONS_COLLECTION);
+    handleFirestoreError(error, OperationType.UPDATE, ref.path);
   }
 }
 
-export async function deleteFirestoreSession(sessionId: string): Promise<void> {
-  const path = `${SESSIONS_COLLECTION}/${sessionId}`;
+export async function recoverFirestoreSession(
+  sessionId: string,
+  deviceId?: string
+): Promise<void> {
+  const ref = getSessionDocRef(sessionId, deviceId);
   try {
-    const assetsQuery = query(
-      collection(db, SESSIONS_COLLECTION, sessionId, 'assets'),
-      limit(30)
-    );
-    const assetsSnap = await getDocs(assetsQuery).catch(() => null);
+    await updateDoc(ref, {
+      deletedAt: '',
+      expiresAt: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, ref.path);
+  }
+}
+
+export async function deleteFirestoreSession(
+  sessionId: string,
+  deviceId?: string
+): Promise<void> {
+  const ref = getSessionDocRef(sessionId, deviceId);
+  try {
+    const assetsSnap = await getDocs(
+      query(getSessionAssetsCollectionRef(sessionId, deviceId), limit(30))
+    ).catch(() => null);
     if (assetsSnap) {
       await Promise.allSettled(assetsSnap.docs.map((d) => deleteDoc(d.ref)));
     }
-    await deleteDoc(doc(db, SESSIONS_COLLECTION, sessionId));
+    await deleteDoc(ref);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    handleFirestoreError(error, OperationType.DELETE, ref.path);
   }
 }
 
@@ -538,7 +931,6 @@ export async function loadSettingsFromFirestore(): Promise<BoothSettings | null>
 
 export async function saveSettingsToFirestore(settings: BoothSettings): Promise<void> {
   try {
-    const cleanedPin = (settings.boothPin ?? '1234').replace(/\D/g, '').slice(0, 8);
     const payload: BoothSettings = {
       brandName: clampString(settings.brandName, 48, "Sammy's") || "Sammy's",
       eventTitle: clampString(settings.eventTitle, 80, 'The Winter Gala 2026') || 'The Winter Gala 2026',
@@ -548,8 +940,8 @@ export async function saveSettingsToFirestore(settings: BoothSettings): Promise<
       enabledLayouts: settings.enabledLayouts.slice(0, 4),
       instructions: settings.instructions.slice(0, 5),
       theme: settings.theme,
-      boothPin: cleanedPin.length >= 4 || cleanedPin.length === 0 ? cleanedPin : '1234',
-      boothPinEnabled: settings.boothPinEnabled !== false,
+      boothPin: '',
+      boothPinEnabled: false,
       updatedAt: settings.updatedAt || new Date().toISOString(),
     };
     await setDoc(doc(db, 'settings', SETTINGS_DOC_PATH), payload);

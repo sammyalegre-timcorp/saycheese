@@ -1,1516 +1,1051 @@
 import {
   ArrowLeft,
+  Calendar,
   Check,
-  Copy,
-  Download,
+  Database,
   ExternalLink,
-  Eye,
-  EyeOff,
+  Folder,
   Loader2,
-  Lock,
+  LogIn,
+  LogOut,
   Minus,
-  Palette,
   Plus,
   QrCode,
   RotateCcw,
   Save,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Tag,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut} from 'firebase/auth';
+import {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   deleteAdminSession,
-  fetchAdminSessions,
   fetchBoothSettings,
-  generateAdminTheme,
   resetAdminSettings,
   saveAdminSettings,
 } from '../lib/api.ts';
+import {auth} from '../lib/firebase.ts';
 import {
   deleteFirestoreSession,
-  listFirestoreSessions,
+  listAllDevicesAndSessionsForAdmin,
+  recoverFirestoreSession,
+  saveSessionAssetToFirestore,
+  softDeleteFirestoreSession,
+  type DeviceFolderSummary,
 } from '../lib/firebaseSessions.ts';
+import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
+import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
 import {
-  DEFAULT_THEME,
+  ADMIN_EMAIL,
+  getCaptureShotCount,
   LAYOUTS,
-  resolveThemeStyle,
   type BoothSession,
   type BoothSettings,
-  type BoothTheme,
   type LayoutId,
 } from '../shared/types.ts';
 import {PhotoStripPreview} from './PhotoStripPreview.tsx';
-import {getThemeStyleLabel, ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface AdminPageProps {
   onSettingsUpdated: (settings: BoothSettings) => void;
-  onThemePreview: (theme: BoothTheme) => void;
   onGoToBooth: () => void;
-  onOpenSession: (sessionId: string) => void;
+  onOpenSession: (sessionId: string, deviceId?: string) => void;
 }
 
-type AdminTab = 'theme' | 'event' | 'controls' | 'instructions' | 'sessions';
+type AdminTab = 'event' | 'controls' | 'instructions' | 'sessions';
+type DateFilterPreset = 'all' | 'today' | 'week' | 'custom';
+type StatusFilter = 'active' | 'saved' | 'guest' | 'deleted' | 'webm' | 'all';
 
-const SAMPLE_PREVIEW_IMAGE =
-  '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg';
+function isWebmVideo(s: BoothSession): boolean {
+  if (!s.finalVideo?.url) return false;
+  const mime = (s.finalVideo.mimeType || '').toLowerCase();
+  const fname = (s.finalVideo.filename || '').toLowerCase();
+  return mime.includes('webm') || fname.endsWith('.webm');
+}
 
-const READY_MADE_THEMES: BoothTheme[] = [
-  {
-    id: 'preset-christmas-red',
-    name: 'Christmas Red',
-    style: 'christmas',
-    prompt: 'Christmas themed with red as the main color',
-    description: 'Snowy cream paired with classic holly red and evergreen ink.',
-    canvas: '#FBF6F4',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F3E7E3',
-    ink: '#1C2E24',
-    inkMuted: '#5C4440',
-    hairline: '#E6D2CC',
-    accent: '#B91C2E',
-    accentHover: '#961524',
-    accentText: '#FFFFFF',
-    darkroomBg: '#121916',
-    fontDisplay: 'Playfair Display',
-    defaultBorderColor: 'red',
-  },
-  {
-    id: 'preset-pixel-arcade',
-    name: 'Pixel Arcade',
-    style: 'pixel',
-    prompt: 'Retro 8-bit pixel game arcade theme',
-    description: 'Crisp retro CRT indigo with pixel display typography and electric lime.',
-    canvas: '#121329',
-    surface: '#1A1C3A',
-    surfaceAlt: '#24274E',
-    ink: '#F4F7FF',
-    inkMuted: '#B8C1EC',
-    hairline: '#343A6E',
-    accent: '#39D353',
-    accentHover: '#2BB643',
-    accentText: '#0A160D',
-    darkroomBg: '#090A17',
-    fontDisplay: 'Silkscreen',
-    defaultBorderColor: 'black',
-  },
-  {
-    id: 'preset-cutesy-pastel',
-    name: 'Cutesy Pastel',
-    style: 'cutesy',
-    prompt: 'Cutesy pastel kawaii celebration theme',
-    description: 'Sweet strawberry milk cream with playful rounded type and berry pink.',
-    canvas: '#FFF5F8',
-    surface: '#FFFFFF',
-    surfaceAlt: '#FCE6EE',
-    ink: '#472135',
-    inkMuted: '#82506A',
-    hairline: '#F3CFD9',
-    accent: '#F05D95',
-    accentHover: '#D9447D',
-    accentText: '#FFFFFF',
-    darkroomBg: '#1D0F17',
-    fontDisplay: 'Fredoka',
-    defaultBorderColor: 'pink',
-  },
-  {
-    id: 'preset-midnight-gold',
-    name: 'Midnight Gold',
-    style: 'gala',
-    prompt: 'Midnight gold New Year’s Eve gala',
-    description: 'Deep tuxedo obsidian lit by warm champagne gold.',
-    canvas: '#0F1014',
-    surface: '#171920',
-    surfaceAlt: '#21242E',
-    ink: '#F8F4EC',
-    inkMuted: '#BEB5A2',
-    hairline: '#2D313D',
-    accent: '#D4A843',
-    accentHover: '#BE922D',
-    accentText: '#111110',
-    darkroomBg: '#07080A',
-    fontDisplay: 'Playfair Display',
-    defaultBorderColor: 'black',
-  },
-  {
-    id: 'preset-sage-wedding',
-    name: 'Sage Wedding',
-    style: 'botanical',
-    prompt: 'Sage garden outdoor wedding',
-    description: 'Soft linen ivory with botanical sage accents.',
-    canvas: '#F6F7F3',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E9EDE3',
-    ink: '#223127',
-    inkMuted: '#55665A',
-    hairline: '#D6DDD0',
-    accent: '#4F6F58',
-    accentHover: '#3E5945',
-    accentText: '#FFFFFF',
-    darkroomBg: '#101612',
-    fontDisplay: 'Fraunces',
-    defaultBorderColor: 'green',
-  },
-  {
-    id: 'preset-neon-arcade',
-    name: 'Neon Arcade',
-    style: 'neon',
-    prompt: 'Retro 80s neon arcade birthday',
-    description: 'Electric twilight slate powered by arcade magenta.',
-    canvas: '#120E24',
-    surface: '#1B1533',
-    surfaceAlt: '#251D44',
-    ink: '#F8F5FF',
-    inkMuted: '#C5B9E6',
-    hairline: '#362B61',
-    accent: '#E83A8C',
-    accentHover: '#CC2875',
-    accentText: '#FFFFFF',
-    darkroomBg: '#090612',
-    fontDisplay: 'Bricolage Grotesque',
-    defaultBorderColor: 'purple',
-  },
-  {
-    id: 'preset-blush-rose',
-    name: 'Blush Rose',
-    style: 'cutesy',
-    prompt: 'Blush pink rose celebration',
-    description: 'Silky rosewater canvas with romantic berry accents.',
-    canvas: '#FCF4F7',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F5E4EB',
-    ink: '#381625',
-    inkMuted: '#73485B',
-    hairline: '#EAD1DC',
-    accent: '#C9386B',
-    accentHover: '#A82A57',
-    accentText: '#FFFFFF',
-    darkroomBg: '#180B11',
-    fontDisplay: 'Playfair Display',
-    defaultBorderColor: 'pink',
-  },
-  {
-    id: 'preset-coastal-blue',
-    name: 'Coastal Blue',
-    style: 'coastal',
-    prompt: 'Warm coastal sunset brunch',
-    description: 'Sunlit sea-glass cream with crisp coastal navy.',
-    canvas: '#F4F8FB',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E5EFF7',
-    ink: '#13283D',
-    inkMuted: '#4A647A',
-    hairline: '#D0DFEC',
-    accent: '#1E5FA8',
-    accentHover: '#164A85',
-    accentText: '#FFFFFF',
-    darkroomBg: '#0A131C',
-    fontDisplay: 'Outfit',
-    defaultBorderColor: 'blue',
-  },
-  {
-    id: 'preset-autumn-harvest',
-    name: 'Autumn Harvest',
-    style: 'autumn',
-    prompt: 'Cozy autumn harvest festival',
-    description: 'Toasted parchment warmed by spiced terracotta.',
-    canvas: '#FAF4EC',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F0E3D3',
-    ink: '#2D1D14',
-    inkMuted: '#694D3E',
-    hairline: '#E2CEB8',
-    accent: '#B54A24',
-    accentHover: '#963A1A',
-    accentText: '#FFFFFF',
-    darkroomBg: '#140E0B',
-    fontDisplay: 'Fraunces',
-    defaultBorderColor: 'brown',
-  },
-  {
-    id: 'preset-monochrome',
-    name: 'Monochrome',
-    style: 'monochrome',
-    prompt: 'Minimalist black and white fashion show',
-    description: 'Stark gallery white with razor-sharp charcoal contrast.',
-    canvas: '#F5F5F5',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E8E8E8',
-    ink: '#0E0E0E',
-    inkMuted: '#525252',
-    hairline: '#D4D4D4',
-    accent: '#141414',
-    accentHover: '#2B2B2B',
-    accentText: '#FFFFFF',
-    darkroomBg: '#080808',
-    fontDisplay: 'DM Sans',
-    defaultBorderColor: 'black',
-  },
-  {
-    id: 'preset-spooky-halloween',
-    name: 'Spooky Night',
-    style: 'spooky',
-    prompt: 'Spooky Halloween party with pumpkin orange',
-    description: 'Charcoal plum dusk lit up by carved pumpkin orange.',
-    canvas: '#15101C',
-    surface: '#20182A',
-    surfaceAlt: '#2C2239',
-    ink: '#FAF3E8',
-    inkMuted: '#C9BACF',
-    hairline: '#3E3150',
-    accent: '#F06A1A',
-    accentHover: '#CF540C',
-    accentText: '#FFFFFF',
-    darkroomBg: '#0A070E',
-    fontDisplay: 'Bricolage Grotesque',
-    defaultBorderColor: 'black',
-  },
-  {
-    id: 'preset-royal-lavender',
-    name: 'Royal Lavender',
-    style: 'royal',
-    prompt: 'Royal lavender prom night theme',
-    description: 'Airy lilac mist accented by deep plum and violet.',
-    canvas: '#F7F4FB',
-    surface: '#FFFFFF',
-    surfaceAlt: '#ECE5F5',
-    ink: '#281A3D',
-    inkMuted: '#5E4B78',
-    hairline: '#DDD2EC',
-    accent: '#6838A8',
-    accentHover: '#532A8A',
-    accentText: '#FFFFFF',
-    darkroomBg: '#120C1C',
-    fontDisplay: 'Outfit',
-    defaultBorderColor: 'purple',
-  },
-  {
-    id: 'preset-golden-sunshine',
-    name: 'Golden Sunshine',
-    style: 'sunshine',
-    prompt: 'Cheerful yellow sunshine birthday theme',
-    description: 'Warm buttercream paper brightened by honey amber.',
-    canvas: '#FDF9EE',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F4ECCF',
-    ink: '#2B220A',
-    inkMuted: '#66562C',
-    hairline: '#E6D9B3',
-    accent: '#C98A00',
-    accentHover: '#A67200',
-    accentText: '#FFFFFF',
-    darkroomBg: '#171207',
-    fontDisplay: 'Fredoka',
-    defaultBorderColor: 'yellow',
-  },
-  {
-    id: 'preset-emerald-forest',
-    name: 'Emerald Forest',
-    style: 'botanical',
-    prompt: 'Lush emerald forest botanical theme',
-    description: 'Mint-tinted linen paired with deep forest emerald.',
-    canvas: '#F3F8F5',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E2EEE7',
-    ink: '#122B20',
-    inkMuted: '#436355',
-    hairline: '#CBE0D4',
-    accent: '#18704B',
-    accentHover: '#11573A',
-    accentText: '#FFFFFF',
-    darkroomBg: '#09140F',
-    fontDisplay: 'Outfit',
-    defaultBorderColor: 'green',
-  },
-  {
-    id: 'preset-matcha-cafe',
-    name: 'Matcha Cafe',
-    style: 'matcha',
-    prompt: 'Cozy matcha latte cafe aesthetic',
-    description: 'Warm oat milk paper with ceremonial matcha green.',
-    canvas: '#F6F5EE',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E9E9DA',
-    ink: '#252B1E',
-    inkMuted: '#58614D',
-    hairline: '#D8DAC7',
-    accent: '#5C7B47',
-    accentHover: '#496337',
-    accentText: '#FFFFFF',
-    darkroomBg: '#11140E',
-    fontDisplay: 'Fraunces',
-    defaultBorderColor: 'green',
-  },
-  {
-    id: 'preset-cherry-blossom',
-    name: 'Cherry Blossom',
-    style: 'sakura',
-    prompt: 'Japanese sakura cherry blossom spring theme',
-    description: 'Pale sakura petal canvas with plum blossom contrast.',
-    canvas: '#FFF6F8',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F8E7EC',
-    ink: '#3C1D28',
-    inkMuted: '#784C5C',
-    hairline: '#EED4DC',
-    accent: '#D85A82',
-    accentHover: '#BA4269',
-    accentText: '#FFFFFF',
-    darkroomBg: '#1A0D12',
-    fontDisplay: 'Playfair Display',
-    defaultBorderColor: 'pink',
-  },
-  {
-    id: 'preset-sunset-coral',
-    name: 'Sunset Coral',
-    style: 'coral',
-    prompt: 'Vibrant tropical sunset coral party theme',
-    description: 'Sun-baked peach sand energized by tropical coral.',
-    canvas: '#FDF5F1',
-    surface: '#FFFFFF',
-    surfaceAlt: '#F7E5DC',
-    ink: '#331B16',
-    inkMuted: '#6F4941',
-    hairline: '#ECD1C6',
-    accent: '#D95338',
-    accentHover: '#B84027',
-    accentText: '#FFFFFF',
-    darkroomBg: '#170C09',
-    fontDisplay: 'Bricolage Grotesque',
-    defaultBorderColor: 'red',
-  },
-  {
-    id: 'preset-winter-wonderland',
-    name: 'Winter Frost',
-    style: 'winter',
-    prompt: 'Icy winter wonderland blue and silver theme',
-    description: 'Crisp snowflake white paired with glacial sapphire.',
-    canvas: '#F2F7FC',
-    surface: '#FFFFFF',
-    surfaceAlt: '#E2EDF7',
-    ink: '#13263B',
-    inkMuted: '#4A637D',
-    hairline: '#CDDCEB',
-    accent: '#276EB0',
-    accentHover: '#1D568C',
-    accentText: '#FFFFFF',
-    darkroomBg: '#0A131E',
-    fontDisplay: 'Playfair Display',
-    defaultBorderColor: 'blue',
-  },
-];
+function matchesDateFilter(iso: string, preset: DateFilterPreset, customDate: string): boolean {
+  if (preset === 'all') return true;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return true;
+  const now = new Date();
+  if (preset === 'today') {
+    return (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    );
+  }
+  if (preset === 'week') {
+    return now.getTime() - d.getTime() <= 7 * 24 * 60 * 60 * 1000;
+  }
+  if (preset === 'custom' && customDate) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const ymd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return ymd === customDate;
+  }
+  return true;
+}
+
+function isExpiredGuest(s: BoothSession): boolean {
+  if (!s.isGuest || !s.expiresAt) return false;
+  const ts = Date.parse(s.expiresAt);
+  return Number.isFinite(ts) && ts < Date.now();
+}
 
 export function AdminPage({
   onSettingsUpdated,
-  onThemePreview,
   onGoToBooth,
   onOpenSession,
 }: AdminPageProps) {
-  const [draft, setDraft] = useState<BoothSettings | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const [userEmail, setUserEmail] = useState<string>('');
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  const isAdmin =
+    emailVerified && userEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+
+  const [tab, setTab] = useState<AdminTab>('sessions');
+  const [settings, setSettings] = useState<BoothSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState('');
-  const [saveError, setSaveError] = useState('');
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [savedToast, setSavedToast] = useState('');
 
-  const [themePrompt, setThemePrompt] = useState('');
-  const [generatingTheme, setGeneratingTheme] = useState(false);
-  const [themeError, setThemeError] = useState('');
-
+  // Database state
+  const [devices, setDevices] = useState<DeviceFolderSummary[]>([]);
   const [sessions, setSessions] = useState<BoothSession[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [activeTab, setActiveTab] = useState<AdminTab>('theme');
-  const [qrModalSession, setQrModalSession] = useState<BoothSession | null>(null);
-  const [qrModalDataUrl, setQrModalDataUrl] = useState('');
-  const [qrCopied, setQrCopied] = useState(false);
-  const [showPin, setShowPin] = useState(false);
+  const [selectedDevice, setSelectedDevice] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [eventTitleFilter, setEventTitleFilter] = useState('all');
+  const [datePreset, setDatePreset] = useState<DateFilterPreset>('all');
+  const [customDate, setCustomDate] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
+  const [convertingId, setConvertingId] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState('');
+  const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
 
-  const onThemePreviewRef = useRef(onThemePreview);
   useEffect(() => {
-    onThemePreviewRef.current = onThemePreview;
-  }, [onThemePreview]);
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUserEmail(u?.email || '');
+      setEmailVerified(Boolean(u?.emailVerified));
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
 
-  const loadAdminData = useCallback(async () => {
-    setLoading(true);
+  const loadSettings = useCallback(async () => {
+    const s = await fetchBoothSettings();
+    setSettings(s);
+  }, []);
+
+  const loadDatabase = useCallback(async () => {
     setLoadingSessions(true);
     try {
-      const [settingsData, serverSessionsResult, firestoreSessionsResult] =
-        await Promise.all([
-          fetchBoothSettings(),
-          fetchAdminSessions().catch(() => [] as BoothSession[]),
-          listFirestoreSessions(50).catch(() => [] as BoothSession[]),
-        ]);
-
-      // Merge unique sessions by id, preferring the richer record
-      const mergedMap = new Map<string, BoothSession>();
-      const richness = (s: BoothSession) =>
-        (s.finalPhoto ? 10 : 0) + s.photos.length + s.videos.length;
-
-      for (const s of [...firestoreSessionsResult, ...serverSessionsResult]) {
-        const existing = mergedMap.get(s.id);
-        if (!existing || richness(s) > richness(existing)) {
-          mergedMap.set(s.id, s);
-        }
-      }
-
-      const merged = Array.from(mergedMap.values()).sort((a, b) =>
-        a.createdAt < b.createdAt ? 1 : -1
-      );
-
-      setDraft(settingsData);
-      setThemePrompt(settingsData.theme?.prompt || '');
-      setSessions(merged);
-      if (settingsData.theme) {
-        onThemePreviewRef.current(settingsData.theme);
-      }
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to load admin data.');
+      const {devices: devList, sessions: sessList} = await listAllDevicesAndSessionsForAdmin();
+      setDevices(devList);
+      setSessions(sessList);
     } finally {
-      setLoading(false);
       setLoadingSessions(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAdminData();
-  }, [loadAdminData]);
+    if (!isAdmin) return;
+    void loadSettings();
+    void loadDatabase();
+  }, [isAdmin, loadSettings, loadDatabase]);
 
-  const toggleLayout = (layoutId: LayoutId) => {
-    if (!draft) return;
-    const exists = draft.enabledLayouts.includes(layoutId);
-    if (exists && draft.enabledLayouts.length === 1) {
-      return;
-    }
-    const next = exists
-      ? draft.enabledLayouts.filter((id) => id !== layoutId)
-      : [...draft.enabledLayouts, layoutId];
-    setDraft({...draft, enabledLayouts: next});
-    setSaveMessage('');
-  };
-
-  const updateInstruction = (
-    idx: number,
-    field: 'title' | 'description',
-    value: string
-  ) => {
-    if (!draft) return;
-    const next = draft.instructions.map((step, i) =>
-      i === idx ? {...step, [field]: value} : step
-    );
-    setDraft({...draft, instructions: next});
-    setSaveMessage('');
-  };
-
-  const handleSave = async (nextDraft?: BoothSettings) => {
-    const payload = nextDraft ?? draft;
-    if (!payload) return;
-    const cleanedPin = (payload.boothPin ?? '1234').replace(/\D/g, '').slice(0, 8);
-    if (payload.boothPinEnabled !== false && cleanedPin.length > 0 && cleanedPin.length < 4) {
-      setSaveError('Booth PIN must be 4 to 8 digits (or turn the lock off).');
-      return;
-    }
-    const normalizedPayload: BoothSettings = {
-      ...payload,
-      boothPin: cleanedPin || (payload.boothPinEnabled !== false ? '1234' : ''),
-      boothPinEnabled: payload.boothPinEnabled !== false && (cleanedPin.length >= 4 || payload.boothPinEnabled === undefined),
-    };
-    setSaving(true);
-    setSaveError('');
-    setSaveMessage('');
+  const handleAdminSignIn = async () => {
+    setAuthError('');
+    setSigningIn(true);
     try {
-      const updated = await saveAdminSettings(normalizedPayload);
-      setDraft(updated);
-      onSettingsUpdated(updated);
-      onThemePreview(updated.theme);
-      setSaveMessage('Changes saved and applied across the photo booth.');
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Could not save settings.');
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({prompt: 'select_account'});
+      await signInWithPopup(auth, provider);
+    } catch {
+      setAuthError('Could not sign in with Google. Please try again.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    if (!settings) return;
+    setSaving(true);
+    setSavedToast('');
+    try {
+      const saved = await saveAdminSettings({
+        eventTitle: settings.eventTitle,
+        welcomeMessage: settings.welcomeMessage,
+        layoutFooterText: settings.layoutFooterText,
+        countdownSeconds: Math.min(15, Math.max(2, Math.round(Number(settings.countdownSeconds) || 5))),
+        enabledLayouts: settings.enabledLayouts,
+        instructions: settings.instructions,
+      });
+      setSettings(saved);
+      onSettingsUpdated(saved);
+      setSavedToast('Event defaults saved.');
+      setTimeout(() => setSavedToast(''), 2500);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleGenerateTheme = async (promptOverride?: string) => {
-    const prompt = (promptOverride ?? themePrompt).trim();
-    if (!prompt || !draft) {
-      setThemeError('Describe the event theme you want to create.');
-      return;
-    }
-    setThemePrompt(prompt);
-    setGeneratingTheme(true);
-    setThemeError('');
-    setSaveMessage('');
-    try {
-      const generated = await generateAdminTheme(prompt);
-      const updatedDraft = {...draft, theme: generated};
-      setDraft(updatedDraft);
-      onThemePreview(generated);
-      // Persist immediately so reloading or returning to the booth keeps the theme
-      await handleSave(updatedDraft);
-      setSaveMessage(`Theme "${generated.name}" generated and applied to the entire app.`);
-    } catch (err) {
-      setThemeError(
-        err instanceof Error
-          ? err.message
-          : 'Could not generate a theme right now. Please try again.'
-      );
-    } finally {
-      setGeneratingTheme(false);
-    }
-  };
-
-  const handleApplyReadyTheme = async (theme: BoothTheme) => {
-    if (!draft) return;
-    setThemeError('');
-    setThemePrompt(theme.prompt);
-    const updatedDraft = {...draft, theme};
-    setDraft(updatedDraft);
-    onThemePreview(theme);
-    await handleSave(updatedDraft);
-    setSaveMessage(`Theme "${theme.name}" applied across the entire app.`);
-  };
-
-  const handleOpenSessionQr = async (s: BoothSession) => {
-    setQrModalSession(s);
-    setQrCopied(false);
-    setQrModalDataUrl(s.qrDataUrl || '');
-    try {
-      const shareUrl = s.shareUrl || buildSessionShareUrl(s.id);
-      const qr = s.qrDataUrl || (await generateQrDataUrl(shareUrl));
-      setQrModalDataUrl(qr);
-    } catch {
-      // Keep blank gracefully if QR generation fails
-    }
-  };
-
-  const handleCopyQrLink = async () => {
-    if (!qrModalSession) return;
-    const shareUrl = qrModalSession.shareUrl || buildSessionShareUrl(qrModalSession.id);
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setQrCopied(true);
-      setTimeout(() => setQrCopied(false), 2000);
-    } catch {
-      // Clipboard may be blocked
-    }
-  };
-
-  const handleResetThemeOnly = async () => {
-    if (!draft) return;
-    const updatedDraft = {...draft, theme: {...DEFAULT_THEME}};
-    setDraft(updatedDraft);
-    setThemePrompt(DEFAULT_THEME.prompt);
-    onThemePreview(DEFAULT_THEME);
-    setThemeError('');
-    await handleSave(updatedDraft);
-  };
-
-  const handleResetAll = async () => {
+  const handleResetDefaults = async () => {
     setSaving(true);
-    setSaveError('');
-    setSaveMessage('');
     try {
       const reset = await resetAdminSettings();
-      setDraft(reset);
-      setThemePrompt(reset.theme.prompt);
+      setSettings(reset);
       onSettingsUpdated(reset);
-      onThemePreview(reset.theme);
-      setConfirmReset(false);
-      setSaveMessage('All settings and theme restored to defaults.');
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Could not reset settings.');
+      setSavedToast('Defaults restored.');
+      setTimeout(() => setSavedToast(''), 2500);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
+  const toggleLayout = (id: LayoutId) => {
+    if (!settings) return;
+    const exists = settings.enabledLayouts.includes(id);
+    if (exists && settings.enabledLayouts.length === 1) return;
+    const next = exists
+      ? settings.enabledLayouts.filter((l) => l !== id)
+      : [...settings.enabledLayouts, id];
+    setSettings({...settings, enabledLayouts: next});
+  };
+
+  const convertSessionToMp4 = async (s: BoothSession): Promise<boolean> => {
+    if (!s.finalVideo?.url) return false;
+    setConvertingId(s.id);
     try {
-      const results = await Promise.allSettled([
-        deleteAdminSession(sessionId),
-        deleteFirestoreSession(sessionId),
-      ]);
-      const anySucceeded = results.some((r) => r.status === 'fulfilled');
-      if (anySucceeded) {
-        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-      } else {
-        setSaveError('Could not delete session.');
-      }
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Could not delete session.');
+      const mp4 = await transcodeVideoUrlToMp4(s.finalVideo.url);
+      const blobUrl = URL.createObjectURL(mp4.blob);
+      const isLegacy = !s.deviceId || s.deviceId === 'legacy';
+      await saveLocalMedia({
+        sessionId: s.id,
+        deviceId: isLegacy ? undefined : s.deviceId,
+        kind: 'final-video',
+        filename: 'final-video.mp4',
+        blob: mp4.blob,
+        durationMs: mp4.durationMs,
+      });
+      await saveSessionAssetToFirestore({
+        sessionId: s.id,
+        deviceId: isLegacy ? undefined : s.deviceId,
+        isLegacy,
+        kind: 'final-video',
+        filename: 'final-video.mp4',
+        blob: mp4.blob,
+        durationMs: mp4.durationMs,
+      });
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === s.id
+            ? {
+                ...item,
+                finalVideo: {
+                  filename: 'final-video.mp4',
+                  mimeType: 'video/mp4',
+                  size: mp4.blob.size,
+                  durationMs: mp4.durationMs,
+                  url: blobUrl,
+                  downloadUrl: blobUrl,
+                },
+              }
+            : item
+        )
+      );
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setConvertingId(null);
     }
   };
 
-  if (loading && !draft) {
+  const webmSessions = useMemo(() => sessions.filter(isWebmVideo), [sessions]);
+
+  const handleBatchFixAllToMp4 = async () => {
+    if (webmSessions.length === 0 || batchProgress) return;
+    let ok = 0;
+    for (let i = 0; i < webmSessions.length; i++) {
+      setBatchProgress(`Converting ${i + 1} of ${webmSessions.length} to MP4...`);
+      const done = await convertSessionToMp4(webmSessions[i]);
+      if (done) ok++;
+    }
+    setBatchProgress(`Finished! Converted ${ok} of ${webmSessions.length} video(s) to MP4.`);
+    setTimeout(() => setBatchProgress(''), 4000);
+  };
+
+  const handleSoftDelete = async (s: BoothSession) => {
+    const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
+    await softDeleteFirestoreSession(s.id, devId);
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === s.id ? {...item, deletedAt: new Date().toISOString()} : item
+      )
+    );
+  };
+
+  const handleRecover = async (s: BoothSession) => {
+    const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
+    await recoverFirestoreSession(s.id, devId);
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === s.id ? {...item, deletedAt: null, expiresAt: null} : item
+      )
+    );
+  };
+
+  const handleDeleteForever = async (s: BoothSession) => {
+    const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
+    await deleteFirestoreSession(s.id, devId);
+    await deleteAdminSession(s.id);
+    setSessions((prev) => prev.filter((item) => item.id !== s.id));
+  };
+
+  const handleShowQr = async (s: BoothSession) => {
+    const shareUrl = s.shareUrl || buildSessionShareUrl(s.id, s.deviceId);
+    const dataUrl = await generateQrDataUrl(shareUrl);
+    setQrModal({session: {...s, shareUrl}, dataUrl});
+  };
+
+  const eventTitles = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sessions) {
+      if (s.eventTitle?.trim()) set.add(s.eventTitle.trim());
+    }
+    return Array.from(set).sort();
+  }, [sessions]);
+
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sessions.filter((s) => {
+      const devId = s.deviceId || 'legacy';
+      if (selectedDevice !== 'all' && devId !== selectedDevice) return false;
+      if (eventTitleFilter !== 'all' && s.eventTitle.trim() !== eventTitleFilter) return false;
+      if (q && !s.eventTitle.toLowerCase().includes(q) && !s.id.toLowerCase().includes(q) && !(s.ownerEmail || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      if (!matchesDateFilter(s.createdAt, datePreset, customDate)) return false;
+
+      const deletedOrExpired = Boolean(s.deletedAt) || isExpiredGuest(s);
+      if (statusFilter === 'active' && deletedOrExpired) return false;
+      if (statusFilter === 'saved' && (deletedOrExpired || s.isGuest)) return false;
+      if (statusFilter === 'guest' && (deletedOrExpired || !s.isGuest)) return false;
+      if (statusFilter === 'deleted' && !deletedOrExpired) return false;
+      if (statusFilter === 'webm' && !isWebmVideo(s)) return false;
+      return true;
+    });
+  }, [sessions, selectedDevice, eventTitleFilter, searchQuery, datePreset, customDate, statusFilter]);
+
+  if (!authReady) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--theme-canvas)]">
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[var(--theme-canvas)]">
         <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
       </div>
     );
   }
 
-  const tabs: {id: AdminTab; label: string}[] = [
-    {id: 'theme', label: 'Theme Maker'},
-    {id: 'event', label: 'Event & Title'},
-    {id: 'controls', label: 'Timer & Layouts'},
-    {id: 'instructions', label: 'Instructions'},
-    {id: 'sessions', label: `Sessions (${sessions.length})`},
-  ];
+  if (!isAdmin) {
+    return (
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[var(--theme-canvas)] px-4 text-center text-[var(--theme-ink)]">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-7 shadow-xl">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--theme-surface-alt)]">
+            <ShieldAlert className="h-6 w-6 text-[var(--theme-accent)]" />
+          </div>
+          <h1 className="font-display text-2xl font-semibold">Admin Access</h1>
+          <p className="mt-1.5 text-sm text-[var(--theme-ink-muted)]">
+            Sign in with the admin Google account to manage event defaults, recover guest files, and browse all device folders.
+          </p>
 
-  const activeTheme = draft?.theme || DEFAULT_THEME;
+          {userEmail && (
+            <p className="mt-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700">
+              Signed in as <strong>{userEmail}</strong>, which does not have admin access.
+            </p>
+          )}
+          {authError && (
+            <p className="mt-3 text-xs text-red-700">{authError}</p>
+          )}
+
+          <div className="mt-5 flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleAdminSignIn()}
+              disabled={signingIn}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--theme-accent)] px-5 text-sm font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] disabled:opacity-60"
+            >
+              {signingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
+              <span>Sign in with Admin Google Account</span>
+            </button>
+            {userEmail && (
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--theme-hairline)] text-xs font-semibold text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Sign Out</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onGoToBooth}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 text-xs font-semibold text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to Photo Booth</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
-      {/* Top Bar */}
-      <header className="shrink-0 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3 md:px-10">
-          <div className="flex min-w-0 items-center gap-6">
-            <span className="inline-flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
-              <ThemeEmblem theme={activeTheme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
-              <span>{draft?.brandName || "Sammy's"}</span>
-            </span>
-            <nav className="hidden items-center gap-4 text-sm font-medium lg:flex">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`whitespace-nowrap shrink-0 border-b-2 py-1 transition-colors tabular-nums ${
-                    activeTab === tab.id
-                      ? 'border-[var(--theme-accent)] text-[var(--theme-ink)]'
-                      : 'border-transparent text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </nav>
+    <div className="min-h-[100dvh] bg-[var(--theme-canvas)] text-[var(--theme-ink)]">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 md:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onGoToBooth}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)] sm:text-sm"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Booth</span>
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold sm:text-xl">
+                Admin Dashboard
+              </h1>
+              <p className="hidden truncate text-[11px] text-[var(--theme-ink-muted)] sm:block">
+                Booth name &amp; app theme are now customized per device on the main page.
+              </p>
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onGoToBooth}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-1.5 text-xs font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Open Booth</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {savedToast && (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                <Check className="h-3.5 w-3.5" />
+                <span>{savedToast}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] px-2.5 text-xs font-medium text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
         </div>
 
-        {/* Tablet/mobile tab bar */}
-        <div className="flex gap-1.5 overflow-x-auto border-t border-[var(--theme-hairline)] px-4 py-2 lg:hidden">
-          {tabs.map((tab) => (
+        {/* Navigation Tabs (Booth Name & Theme removed per requirement) */}
+        <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2 md:px-8">
+          {(
+            [
+              {id: 'sessions', label: 'Database & Sessions'},
+              {id: 'event', label: 'Event Defaults'},
+              {id: 'controls', label: 'Timer & Layouts'},
+              {id: 'instructions', label: 'Instructions'},
+            ] as const
+          ).map((item) => (
             <button
-              key={tab.id}
+              key={item.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums ${
-                activeTab === tab.id
+              onClick={() => setTab(item.id)}
+              className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
+                tab === item.id
                   ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                  : 'text-[var(--theme-ink-muted)] hover:bg-[var(--theme-surface-alt)]'
+                  : 'text-[var(--theme-ink-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]'
               }`}
             >
-              {tab.label}
+              {item.label}
             </button>
           ))}
         </div>
       </header>
 
-      {/* Main single-screen workspace */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-6 py-4 md:min-h-0 md:px-10">
-        {saveError && (
-          <p
-            role="alert"
-            className="shrink-0 rounded-lg border border-red-400/40 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-700"
-          >
-            {saveError}
-          </p>
-        )}
-
-        {saveMessage && (
-          <p
-            role="status"
-            className="shrink-0 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-4 py-2 text-xs font-medium text-emerald-700"
-          >
-            {saveMessage}
-          </p>
-        )}
-
-        {/* TAB 1: AI THEME MAKER */}
-        {activeTab === 'theme' && draft && (
-          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
-            <section className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-4 md:min-h-0 lg:col-span-7">
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)]">
-                      AI Theme Maker
-                    </h1>
-                    <p className="mt-0.5 text-xs text-[var(--theme-ink-muted)]">
-                      Transforms colors, card shapes, icons, and animations across the entire app.
-                    </p>
-                  </div>
-                  <Palette className="h-5 w-5 shrink-0 text-[var(--theme-accent)]" />
-                </div>
-
+      <main className="mx-auto max-w-6xl px-4 py-6 md:px-8">
+        {/* DATABASE & SESSIONS */}
+        {tab === 'sessions' && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Database className="h-5 w-5 text-[var(--theme-accent)]" />
                 <div>
-                  <label
-                    htmlFor="theme-prompt-input"
-                    className="block text-xs font-semibold text-[var(--theme-ink)]"
-                  >
-                    Custom theme prompt
-                  </label>
-                  <div className="mt-1 flex flex-col gap-2 sm:flex-row">
-                    <textarea
-                      id="theme-prompt-input"
-                      rows={1}
-                      maxLength={280}
-                      value={themePrompt}
-                      onChange={(e) => {
-                        setThemePrompt(e.target.value);
-                        setThemeError('');
-                      }}
-                      placeholder="e.g., Retro pixel arcade birthday with bright lime accents"
-                      className="min-h-[42px] flex-1 resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleGenerateTheme()}
-                      disabled={generatingTheme}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-5 py-2 text-xs font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap shrink-0"
-                    >
-                      {generatingTheme ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>Generating...</span>
-                        </>
-                      ) : (
-                        <span>Generate Theme</span>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-xs font-semibold text-[var(--theme-ink-muted)]">
-                    Ready-made themes ({READY_MADE_THEMES.length})
+                  <h2 className="font-display text-xl font-semibold">All Device Folders</h2>
+                  <p className="text-xs text-[var(--theme-ink-muted)]">
+                    {sessions.length} total session{sessions.length === 1 ? '' : 's'} across {devices.length} folder{devices.length === 1 ? '' : 's'}
                   </p>
-                  <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                    {READY_MADE_THEMES.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        disabled={saving || generatingTheme}
-                        onClick={() => void handleApplyReadyTheme(preset)}
-                        className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:opacity-50 ${
-                          activeTheme.id === preset.id
-                            ? 'border-[var(--theme-accent)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink)] ring-1 ring-[var(--theme-accent)]'
-                            : 'border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
-                        }`}
-                      >
-                        <span
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-black/15"
-                          style={{backgroundColor: preset.canvas, color: preset.accent}}
-                          title={preset.name}
-                        >
-                          <ThemeEmblem theme={preset} className="h-3 w-3" />
-                        </span>
-                        <span className="truncate">{preset.name}</span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
-
-                {themeError && (
-                  <p
-                    role="alert"
-                    className="rounded-lg border border-red-400/40 bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-700"
-                  >
-                    {themeError}
-                  </p>
-                )}
               </div>
 
-              {/* Active palette summary */}
-              <div className="border-t border-[var(--theme-hairline)] pt-4">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <p className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[var(--theme-ink)]">
-                      <ThemeEmblem theme={activeTheme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
-                      <span>Active: {activeTheme.name}</span>
-                    </p>
-                    <p className="text-xs text-[var(--theme-ink-muted)]">
-                      {activeTheme.description} · Style: {getThemeStyleLabel(resolveThemeStyle(activeTheme))} · Font: {activeTheme.fontDisplay}
-                    </p>
-                  </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {webmSessions.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => void handleResetThemeOnly()}
-                    disabled={saving || generatingTheme}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+                    onClick={() => void handleBatchFixAllToMp4()}
+                    disabled={Boolean(batchProgress || convertingId)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3.5 text-xs font-semibold text-amber-900 hover:bg-amber-500/25 disabled:opacity-60"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Default Theme</span>
+                    {batchProgress ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>Fix All to MP4 ({webmSessions.length})</span>
                   </button>
-                </div>
-
-                <div className="mt-3 grid grid-cols-5 gap-2.5">
-                  {[
-                    {label: 'Canvas', hex: activeTheme.canvas},
-                    {label: 'Surface', hex: activeTheme.surface},
-                    {label: 'Text', hex: activeTheme.ink},
-                    {label: 'Muted', hex: activeTheme.inkMuted},
-                    {label: 'Accent', hex: activeTheme.accent},
-                  ].map((swatch) => (
-                    <div key={swatch.label} className="flex items-center gap-2">
-                      <span
-                        className="h-6 w-6 shrink-0 rounded border border-black/15"
-                        style={{backgroundColor: swatch.hex}}
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-[11px] font-semibold text-[var(--theme-ink)]">
-                          {swatch.label}
-                        </p>
-                        <p className="truncate font-mono text-[10px] text-[var(--theme-ink-muted)]">
-                          {swatch.hex}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            {/* Right: Live preview of theme on booth UI + strip */}
-            <aside className="flex flex-col items-center justify-center gap-3 overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-5 md:min-h-0 lg:col-span-5">
-              <p className="shrink-0 text-xs font-medium text-[var(--theme-ink-muted)]">
-                Live preview on photo strip
-              </p>
-              <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
-                <PhotoStripPreview
-                  layoutId={draft.enabledLayouts[0] || 'strip-4'}
-                  borderColorId={activeTheme.defaultBorderColor}
-                  images={[
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                  ]}
-                  eventTitle={draft.eventTitle}
-                  footerText={draft.layoutFooterText}
-                />
-              </div>
-              <div className="shrink-0 text-center">
-                <span className="inline-flex rounded-lg bg-[var(--theme-accent)] px-5 py-2 text-xs font-semibold text-[var(--theme-accent-text)]">
-                  Sample START Button
-                </span>
-              </div>
-            </aside>
-          </div>
-        )}
-
-        {/* TAB 2: EVENT & TITLE */}
-        {activeTab === 'event' && draft && (
-          <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
-            <section className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6 lg:col-span-7">
-              <div className="space-y-3.5">
-                <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                  Booth Name &amp; Event Title
-                </h1>
-                <div>
-                  <label
-                    htmlFor="brand-name-input"
-                    className="block text-sm font-medium text-[var(--theme-ink)]"
-                  >
-                    Booth name (top corner across all pages)
-                  </label>
-                  <input
-                    id="brand-name-input"
-                    type="text"
-                    maxLength={48}
-                    value={draft.brandName}
-                    onChange={(e) => {
-                      setDraft({...draft, brandName: e.target.value});
-                      setSaveMessage('');
-                    }}
-                    placeholder="Sammy's"
-                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="event-title-input"
-                    className="block text-sm font-medium text-[var(--theme-ink)]"
-                  >
-                    Event title (welcome page &amp; final strip)
-                  </label>
-                  <input
-                    id="event-title-input"
-                    type="text"
-                    maxLength={80}
-                    value={draft.eventTitle}
-                    onChange={(e) => {
-                      setDraft({...draft, eventTitle: e.target.value});
-                      setSaveMessage('');
-                    }}
-                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="footer-text-input"
-                    className="block text-sm font-medium text-[var(--theme-ink)]"
-                  >
-                    Footer lines below event title (press Enter for another line)
-                  </label>
-                  <textarea
-                    id="footer-text-input"
-                    rows={3}
-                    maxLength={240}
-                    value={draft.layoutFooterText}
-                    onChange={(e) => {
-                      setDraft({...draft, layoutFooterText: e.target.value});
-                      setSaveMessage('');
-                    }}
-                    placeholder={'December 24, 2026\nMemories Made Together'}
-                    className="mt-1 w-full resize-none rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm leading-snug text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="welcome-message-input"
-                    className="block text-sm font-medium text-[var(--theme-ink)]"
-                  >
-                    Welcome page message
-                  </label>
-                  <textarea
-                    id="welcome-message-input"
-                    rows={2}
-                    maxLength={400}
-                    value={draft.welcomeMessage}
-                    onChange={(e) => {
-                      setDraft({...draft, welcomeMessage: e.target.value});
-                      setSaveMessage('');
-                    }}
-                    className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none"
-                  />
-                </div>
-              </div>
-              <p className="text-xs text-[var(--theme-ink-muted)]">
-                Updates apply immediately to the live preview and to all future sessions once saved.
-              </p>
-            </section>
-
-            <aside className="flex flex-col items-center justify-center overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-5 md:min-h-0 lg:col-span-5">
-              <p className="mb-3 shrink-0 text-xs font-medium text-[var(--theme-ink-muted)]">
-                Live event title preview
-              </p>
-              <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
-                <PhotoStripPreview
-                  layoutId={draft.enabledLayouts[0] || 'strip-4'}
-                  borderColorId={activeTheme.defaultBorderColor}
-                  images={[
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                    SAMPLE_PREVIEW_IMAGE,
-                  ]}
-                  eventTitle={draft.eventTitle}
-                  footerText={draft.layoutFooterText}
-                />
-              </div>
-            </aside>
-          </div>
-        )}
-
-        {/* TAB 3: TIMER, LAYOUTS & BOOTH PIN */}
-        {activeTab === 'controls' && draft && (
-          <div className="flex flex-1 flex-col gap-5 md:min-h-0">
-            <div className="grid flex-1 gap-5 md:min-h-0 lg:grid-cols-2">
-              <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
-                <div className="flex items-center justify-between gap-4">
-                  <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                    Countdown Timer
-                  </h1>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label="Decrease countdown seconds"
-                      disabled={draft.countdownSeconds <= 2}
-                      onClick={() => {
-                        setDraft({
-                          ...draft,
-                          countdownSeconds: Math.max(2, draft.countdownSeconds - 1),
-                        });
-                        setSaveMessage('');
-                      }}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="min-w-[3rem] text-center font-mono text-xl font-semibold text-[var(--theme-accent)] tabular-nums">
-                      {draft.countdownSeconds}s
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase countdown seconds"
-                      disabled={draft.countdownSeconds >= 15}
-                      onClick={() => {
-                        setDraft({
-                          ...draft,
-                          countdownSeconds: Math.min(15, draft.countdownSeconds + 1),
-                        });
-                        setSaveMessage('');
-                      }}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] disabled:opacity-40"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-                <p className="text-sm text-[var(--theme-ink-muted)]">
-                  Duration before each of the 9 pictures is captured (2–15 seconds). Default is 5 seconds.
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {[3, 4, 5, 7, 10].map((sec) => {
-                    const active = draft.countdownSeconds === sec;
-                    return (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => {
-                          setDraft({...draft, countdownSeconds: sec});
-                          setSaveMessage('');
-                        }}
-                        className={`min-h-[42px] rounded-lg px-5 py-2 font-mono text-sm font-semibold tabular-nums transition-colors ${
-                          active
-                            ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                            : 'border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink)] hover:border-[var(--theme-ink)]'
-                        }`}
-                      >
-                        {sec}s
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-3 pt-1">
-                  <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">2s</span>
-                  <input
-                    type="range"
-                    min={2}
-                    max={15}
-                    step={1}
-                    aria-label="Countdown duration in seconds"
-                    value={draft.countdownSeconds}
-                    onChange={(e) => {
-                      const nextVal = Math.min(15, Math.max(2, Number(e.target.value) || 5));
-                      setDraft({...draft, countdownSeconds: nextVal});
-                      setSaveMessage('');
-                    }}
-                    className="h-2 flex-1 cursor-pointer accent-[var(--theme-accent)]"
-                  />
-                  <span className="font-mono text-xs text-[var(--theme-ink-muted)] tabular-nums">15s</span>
-                </div>
-              </section>
-
-              <section className="flex flex-col justify-center gap-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
-                <div>
-                  <h2 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                    Available Photo Layouts
-                  </h2>
-                  <p className="mt-1 text-sm text-[var(--theme-ink-muted)]">
-                    Enable or disable layouts guests can pick. At least one layout stays active.
-                  </p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {LAYOUTS.map((layout) => {
-                    const enabled = draft.enabledLayouts.includes(layout.id);
-                    const locked = enabled && draft.enabledLayouts.length === 1;
-                    return (
-                      <button
-                        key={layout.id}
-                        type="button"
-                        onClick={() => toggleLayout(layout.id)}
-                        disabled={locked}
-                        aria-pressed={enabled}
-                        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors ${
-                          enabled
-                            ? 'border-[var(--theme-ink)] bg-[var(--theme-canvas)]'
-                            : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] opacity-60 hover:opacity-100'
-                        } disabled:cursor-not-allowed`}
-                      >
-                        <div>
-                          <p className="text-sm font-semibold text-[var(--theme-ink)]">
-                            {layout.name}
-                          </p>
-                          <p className="text-xs text-[var(--theme-ink-muted)]">
-                            {layout.description}
-                          </p>
-                        </div>
-                        <span
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border ${
-                            enabled
-                              ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                              : 'border-[var(--theme-hairline)] bg-[var(--theme-surface)] text-transparent'
-                          }`}
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            </div>
-
-            {/* Compact Booth Access PIN control */}
-            <section className="flex shrink-0 flex-col gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--theme-accent)]/12 text-[var(--theme-accent)]">
-                  <Lock className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="font-display text-lg font-semibold leading-tight text-[var(--theme-ink)]">
-                    Main Page PIN Lock
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[var(--theme-ink-muted)]">
-                    Keep the photo booth private behind a 4–8 digit PIN. QR download links stay open for guests.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
+                )}
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={draft.boothPinEnabled !== false}
-                  onClick={() => {
-                    setDraft({
-                      ...draft,
-                      boothPinEnabled: draft.boothPinEnabled === false,
-                      boothPin: draft.boothPin || '1234',
-                    });
-                    setSaveMessage('');
-                  }}
-                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    draft.boothPinEnabled !== false
-                      ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
-                      : 'border-[var(--theme-hairline)] bg-[var(--theme-canvas)] text-[var(--theme-ink-muted)]'
-                  }`}
+                  onClick={() => void loadDatabase()}
+                  disabled={loadingSessions}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold hover:border-[var(--theme-ink)]"
                 >
-                  <span>{draft.boothPinEnabled !== false ? 'PIN Required' : 'Unlocked'}</span>
+                  <RotateCcw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
                 </button>
-
-                <div className="relative flex items-center">
-                  <input
-                    id="booth-pin-input"
-                    type={showPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    maxLength={8}
-                    disabled={draft.boothPinEnabled === false}
-                    aria-label="Main page PIN code"
-                    placeholder="1234"
-                    value={draft.boothPin ?? '1234'}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
-                      setDraft({...draft, boothPin: digits});
-                      setSaveMessage('');
-                    }}
-                    className="min-h-[40px] w-36 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] pl-3 pr-9 font-mono text-sm font-semibold tracking-widest text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none disabled:opacity-45"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPin((v) => !v)}
-                    aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
-                    className="absolute right-2.5 text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
-                  >
-                    {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
               </div>
-            </section>
-          </div>
-        )}
-
-        {/* TAB 4: WELCOME INSTRUCTIONS */}
-        {activeTab === 'instructions' && draft && (
-          <section className="flex flex-1 flex-col justify-between gap-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 md:min-h-0">
-            <div className="shrink-0">
-              <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                Welcome Page Instructions
-              </h1>
-              <p className="text-xs text-[var(--theme-ink-muted)]">
-                Customize all 5 steps shown on the photo booth start screen.
-              </p>
             </div>
-            <div className="grid flex-1 gap-3 md:min-h-0 md:grid-rows-5">
-              {draft.instructions.map((step, idx) => (
-                <div
-                  key={step.number}
-                  className="grid items-center gap-3 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-4 py-2 sm:grid-cols-12"
+
+            {batchProgress && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-900">
+                {batchProgress}
+              </div>
+            )}
+
+            {/* Filters */}
+            <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-3.5 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--theme-ink-muted)]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search title, email, ID..."
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] pl-9 pr-3 text-xs focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
+                <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+                <select
+                  aria-label="Filter by device folder"
+                  value={selectedDevice}
+                  onChange={(e) => setSelectedDevice(e.target.value)}
+                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
                 >
-                  <span className="font-mono text-xs font-semibold text-[var(--theme-accent)] tabular-nums sm:col-span-1">
-                    0{step.number}
-                  </span>
-                  <input
-                    type="text"
-                    value={step.title}
-                    aria-label={`Step ${step.number} title`}
-                    onChange={(e) => updateInstruction(idx, 'title', e.target.value)}
-                    className="rounded border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--theme-ink)] focus:border-[var(--theme-ink)] focus:outline-none sm:col-span-4"
-                  />
-                  <input
-                    type="text"
-                    value={step.description}
-                    aria-label={`Step ${step.number} description`}
-                    onChange={(e) => updateInstruction(idx, 'description', e.target.value)}
-                    className="rounded border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm text-[var(--theme-ink-muted)] focus:border-[var(--theme-ink)] focus:outline-none sm:col-span-7"
-                  />
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+                  <option value="all">All Devices ({devices.length})</option>
+                  {devices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label} · {d.deviceId.slice(0, 10)} ({d.sessionCount})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-        {/* TAB 5: SESSIONS */}
-        {activeTab === 'sessions' && (
-          <section className="flex flex-1 flex-col gap-4 overflow-y-auto md:min-h-0">
-            <div className="shrink-0">
-              <h1 className="font-display text-2xl font-semibold text-[var(--theme-ink)]">
-                Captured Sessions
-              </h1>
-              <p className="text-sm text-[var(--theme-ink-muted)]">
-                Recent guest sessions synced to Firebase with photos, final strips, and countdown video clips.
-              </p>
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
+                <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+                <select
+                  aria-label="Filter by event title"
+                  value={eventTitleFilter}
+                  onChange={(e) => setEventTitleFilter(e.target.value)}
+                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
+                >
+                  <option value="all">All Events</option>
+                  {eventTitles.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
+                <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+                <select
+                  aria-label="Filter by date"
+                  value={datePreset}
+                  onChange={(e) => setDatePreset(e.target.value as DateFilterPreset)}
+                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
+                >
+                  <option value="all">All Dates</option>
+                  <option value="today">Today</option>
+                  <option value="week">Last 7 Days</option>
+                  <option value="custom">Specific Date</option>
+                </select>
+              </div>
+
+              <select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 text-xs font-medium focus:outline-none"
+              >
+                <option value="active">Active Only</option>
+                <option value="saved">Saved Gmail</option>
+                <option value="guest">Guests (7-day)</option>
+                <option value="deleted">Deleted / Expired (Recover)</option>
+                <option value="webm">Needs MP4 Fix</option>
+                <option value="all">All Statuses</option>
+              </select>
+
+              {datePreset === 'custom' && (
+                <input
+                  type="date"
+                  value={customDate}
+                  onChange={(e) => setCustomDate(e.target.value)}
+                  className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 text-xs focus:outline-none"
+                />
+              )}
             </div>
 
             {loadingSessions ? (
-              <div className="flex justify-center py-12">
-                <Loader2 className="h-6 w-6 animate-spin text-[var(--theme-accent)]" />
+              <div className="flex justify-center py-16">
+                <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
               </div>
-            ) : sessions.length === 0 ? (
-              <div className="rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-10 text-center">
-                <p className="text-sm text-[var(--theme-ink-muted)]">
-                  No photo booth sessions have been captured yet.
-                </p>
+            ) : filteredSessions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-12 text-center text-sm text-[var(--theme-ink-muted)]">
+                No sessions match the selected filters.
               </div>
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex flex-col overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)]"
-                  >
-                    <div className="flex h-36 items-center justify-center bg-[var(--theme-surface-alt)] p-3">
-                      {s.finalPhoto?.url ? (
-                        <img
-                          src={s.finalPhoto.url}
-                          alt={`Session ${s.id}`}
-                          className="max-h-full w-auto rounded shadow"
-                        />
-                      ) : s.photos[0]?.url ? (
-                        <img
-                          src={s.photos[0].url}
-                          alt={`Session ${s.id}`}
-                          className="max-h-full w-auto rounded"
-                        />
-                      ) : (
-                        <span className="text-xs text-[var(--theme-ink-muted)]">No preview</span>
-                      )}
-                    </div>
-                    <div className="flex flex-1 flex-col justify-between gap-2 p-3.5">
-                      <div>
-                        <p className="font-mono text-[11px] font-medium text-[var(--theme-ink-muted)]">
-                          {s.id}
-                        </p>
-                        <p className="truncate text-sm font-semibold text-[var(--theme-ink)]">
-                          {s.eventTitle}
-                        </p>
-                        <p className="text-xs text-[var(--theme-ink-muted)] tabular-nums">
-                          {s.photos.length} photos · {s.videos.length} clips
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--theme-hairline)] pt-2">
-                        <div className="flex items-center gap-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredSessions.map((s) => {
+                  const needsMp4 = isWebmVideo(s);
+                  const deleted = Boolean(s.deletedAt) || isExpiredGuest(s);
+                  const isBusy = convertingId === s.id;
+                  return (
+                    <article
+                      key={`${s.deviceId}-${s.id}`}
+                      className={`flex flex-col overflow-hidden rounded-xl border bg-[var(--theme-surface)] shadow-sm ${
+                        deleted ? 'border-amber-500/50 opacity-85' : 'border-[var(--theme-hairline)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(s.id, s.deviceId)}
+                        className="flex h-52 w-full items-center justify-center bg-[var(--theme-surface-alt)] p-3"
+                      >
+                        {s.finalPhoto?.url ? (
+                          <img
+                            src={s.finalPhoto.url}
+                            alt={`Preview for ${s.eventTitle}`}
+                            className="h-full w-auto max-w-full rounded-[4px] object-contain shadow"
+                          />
+                        ) : (
+                          <span className="text-xs text-[var(--theme-ink-muted)]">No preview</span>
+                        )}
+                      </button>
+
+                      <div className="flex flex-1 flex-col gap-2 p-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="truncate font-display text-base font-semibold">
+                              {s.eventTitle}
+                            </h3>
+                            <p className="truncate text-[11px] text-[var(--theme-ink-muted)]">
+                              {new Date(s.createdAt).toLocaleString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: 'numeric',
+                                minute: '2-digit',
+                              })}{' '}
+                              · {s.deviceId === 'legacy' ? 'Legacy' : s.deviceId?.slice(0, 10)}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              deleted
+                                ? 'bg-red-500/15 text-red-700'
+                                : s.isGuest
+                                  ? 'bg-amber-500/15 text-amber-800'
+                                  : 'bg-emerald-500/15 text-emerald-700'
+                            }`}
+                          >
+                            {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Gmail'}
+                          </span>
+                        </div>
+
+                        {s.ownerEmail && (
+                          <p className="truncate text-[11px] font-medium text-[var(--theme-ink-muted)]">
+                            {s.ownerEmail}
+                          </p>
+                        )}
+
+                        {needsMp4 && (
                           <button
                             type="button"
-                            onClick={() => onOpenSession(s.id)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--theme-ink)] hover:text-[var(--theme-accent)]"
+                            onClick={() => void convertSessionToMp4(s)}
+                            disabled={isBusy}
+                            className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/10 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/20 disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3 w-3" />
+                            )}
+                            <span>Convert Video to MP4</span>
+                          </button>
+                        )}
+
+                        <div className="mt-auto flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenSession(s.id, s.deviceId)}
+                            className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--theme-accent)] px-2 text-xs font-semibold text-[var(--theme-accent-text)]"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                             <span>Open</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleOpenSessionQr(s)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--theme-accent)] hover:opacity-80"
+                            onClick={() => void handleShowQr(s)}
+                            aria-label="Show QR code"
+                            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] hover:border-[var(--theme-ink)]"
                           >
                             <QrCode className="h-3.5 w-3.5" />
-                            <span>QR Code</span>
                           </button>
+                          {deleted ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleRecover(s)}
+                              title="Recover session"
+                              className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2 text-xs font-semibold text-emerald-700"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                              <span>Recover</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handleSoftDelete(s)}
+                              title="Move to recoverable trash"
+                              className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink-muted)] hover:border-amber-500 hover:text-amber-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {deleted && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteForever(s)}
+                              title="Delete permanently"
+                              className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-red-400/50 bg-red-500/10 text-red-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteSession(s.id)}
-                          aria-label={`Delete session ${s.id}`}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:underline"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Delete</span>
-                        </button>
                       </div>
-                    </div>
-                  </div>
-                ))}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
         )}
-      </main>
 
-      {/* Docked Save / Reset action bar */}
-      {activeTab !== 'sessions' && draft && (
-        <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3 md:px-10">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4">
-            {!confirmReset ? (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                disabled={saving || generatingTheme}
-                className="inline-flex min-h-[40px] items-center gap-2 text-xs font-semibold text-[var(--theme-ink-muted)] transition-colors hover:text-[var(--theme-ink)]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Reset All to Defaults</span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-red-700">
-                  Restore defaults?
+        {/* EVENT DEFAULTS */}
+        {tab === 'event' && settings && (
+          <section className="grid gap-6 lg:grid-cols-12">
+            <div className="space-y-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5 lg:col-span-7">
+              <div>
+                <h2 className="font-display text-xl font-semibold">Event Defaults</h2>
+                <p className="text-xs text-[var(--theme-ink-muted)]">
+                  Default title and footer lines shown on new strips (guests can also customize text on the Edit page).
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="admin-event-title" className="text-xs font-semibold">
+                  Event Title
+                </label>
+                <input
+                  id="admin-event-title"
+                  type="text"
+                  maxLength={80}
+                  value={settings.eventTitle}
+                  onChange={(e) => setSettings({...settings, eventTitle: e.target.value})}
+                  className="mt-1 min-h-[42px] w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 text-sm focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="admin-welcome-msg" className="text-xs font-semibold">
+                  Welcome Message
+                </label>
+                <textarea
+                  id="admin-welcome-msg"
+                  rows={2}
+                  maxLength={400}
+                  value={settings.welcomeMessage}
+                  onChange={(e) => setSettings({...settings, welcomeMessage: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 py-2 text-sm focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="admin-footer-text" className="text-xs font-semibold">
+                    Strip Footer Lines (one per line)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        layoutFooterText: settings.layoutFooterText
+                          ? `${settings.layoutFooterText}\n`
+                          : '',
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2 py-1 text-[11px] font-semibold"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add Line</span>
+                  </button>
+                </div>
+                <textarea
+                  id="admin-footer-text"
+                  rows={3}
+                  maxLength={240}
+                  value={settings.layoutFooterText}
+                  onChange={(e) => setSettings({...settings, layoutFooterText: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 py-2 text-sm focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSettings()}
+                  disabled={saving}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 text-sm font-semibold text-[var(--theme-accent-text)] disabled:opacity-60"
+                >
+                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  <span>Save Changes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleResetDefaults()}
+                  disabled={saving}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--theme-hairline)] px-4 text-xs font-semibold text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Defaults</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-5 lg:col-span-5">
+              <p className="mb-3 text-xs font-medium text-[var(--theme-ink-muted)]">
+                Default Strip Caption Preview
+              </p>
+              <div className="h-[320px] w-full">
+                <PhotoStripPreview
+                  layoutId="grid-4"
+                  eventTitle={settings.eventTitle}
+                  footerText={settings.layoutFooterText}
+                />
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TIMER & LAYOUTS */}
+        {tab === 'controls' && settings && (
+          <section className="max-w-3xl space-y-6 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
+            <div>
+              <h2 className="font-display text-xl font-semibold">Countdown Timer</h2>
+              <p className="text-xs text-[var(--theme-ink-muted)]">
+                Adjust how many seconds guests get before each shot is taken (2–15 seconds).
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      countdownSeconds: Math.max(2, settings.countdownSeconds - 1),
+                    })
+                  }
+                  aria-label="Decrease countdown seconds"
+                  className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] hover:border-[var(--theme-ink)]"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <span className="min-w-[68px] text-center font-mono text-2xl font-bold tabular-nums">
+                  {settings.countdownSeconds}s
                 </span>
                 <button
                   type="button"
-                  onClick={() => void handleResetAll()}
-                  disabled={saving}
-                  className="rounded-lg bg-[var(--theme-ink)] px-3 py-1.5 text-xs font-semibold text-[var(--theme-surface)]"
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      countdownSeconds: Math.min(15, settings.countdownSeconds + 1),
+                    })
+                  }
+                  aria-label="Increase countdown seconds"
+                  className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] hover:border-[var(--theme-ink)]"
                 >
-                  Confirm Reset
+                  <Plus className="h-4 w-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="rounded-lg border border-[var(--theme-hairline)] px-3 py-1.5 text-xs font-medium text-[var(--theme-ink-muted)]"
-                >
-                  Cancel
-                </button>
+                <input
+                  type="range"
+                  min={2}
+                  max={15}
+                  value={settings.countdownSeconds}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      countdownSeconds: Number(e.target.value),
+                    })
+                  }
+                  className="min-w-[160px] flex-1 accent-[var(--theme-accent)]"
+                />
               </div>
-            )}
+            </div>
+
+            <div>
+              <h2 className="font-display text-xl font-semibold">Enabled Layouts</h2>
+              <p className="text-xs text-[var(--theme-ink-muted)]">
+                3–4 photo layouts capture 6 shots automatically; 6-photo grids capture 9 shots.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {LAYOUTS.map((layout) => {
+                  const enabled = settings.enabledLayouts.includes(layout.id);
+                  return (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      onClick={() => toggleLayout(layout.id)}
+                      className={`flex items-center justify-between rounded-xl border p-3.5 text-left transition-all ${
+                        enabled
+                          ? 'border-[var(--theme-accent)] bg-[var(--theme-surface-alt)] ring-1 ring-[var(--theme-accent)]'
+                          : 'border-[var(--theme-hairline)] opacity-60'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold">{layout.name}</p>
+                        <p className="text-xs text-[var(--theme-ink-muted)]">
+                          Pick {layout.photoCount} of {getCaptureShotCount(layout.id)} shots
+                        </p>
+                      </div>
+                      <span
+                        className={`flex h-6 w-6 items-center justify-center rounded-full ${
+                          enabled
+                            ? 'bg-[var(--theme-accent)] text-[var(--theme-accent-text)]'
+                            : 'border border-[var(--theme-hairline)]'
+                        }`}
+                      >
+                        {enabled && <Check className="h-3.5 w-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"
-              onClick={() => void handleSave()}
-              disabled={saving || generatingTheme}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--theme-accent)] px-7 py-2.5 text-sm font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] disabled:opacity-65 whitespace-nowrap"
+              onClick={() => void handleSaveSettings()}
+              disabled={saving}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 text-sm font-semibold text-[var(--theme-accent-text)] disabled:opacity-60"
             >
-              {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4" />
-              )}
-              <span>Save Changes</span>
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span>Save Timer &amp; Layouts</span>
             </button>
-          </div>
-        </footer>
-      )}
+          </section>
+        )}
 
-      {/* Session QR Modal */}
-      {qrModalSession && (
+        {/* INSTRUCTIONS */}
+        {tab === 'instructions' && settings && (
+          <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-5">
+            <div>
+              <h2 className="font-display text-xl font-semibold">Welcome Instructions</h2>
+              <p className="text-xs text-[var(--theme-ink-muted)]">
+                Customize the 5 instruction steps shown on the main page.
+              </p>
+            </div>
+            <div className="space-y-3">
+              {settings.instructions.map((step, idx) => (
+                <div
+                  key={step.number}
+                  className="grid gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-3 sm:grid-cols-12"
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--theme-accent)] font-mono text-sm font-bold text-[var(--theme-accent-text)] sm:col-span-1">
+                    {step.number}
+                  </span>
+                  <input
+                    type="text"
+                    value={step.title}
+                    onChange={(e) => {
+                      const next = [...settings.instructions];
+                      next[idx] = {...next[idx], title: e.target.value};
+                      setSettings({...settings, instructions: next});
+                    }}
+                    className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-sm font-semibold sm:col-span-4"
+                  />
+                  <input
+                    type="text"
+                    value={step.description}
+                    onChange={(e) => {
+                      const next = [...settings.instructions];
+                      next[idx] = {...next[idx], description: e.target.value};
+                      setSettings({...settings, instructions: next});
+                    }}
+                    className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-sm sm:col-span-7"
+                  />
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveSettings()}
+              disabled={saving}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--theme-accent)] px-6 text-sm font-semibold text-[var(--theme-accent-text)] disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span>Save Instructions</span>
+            </button>
+          </section>
+        )}
+      </main>
+
+      {/* QR Popup */}
+      {qrModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => setQrModalSession(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setQrModal(null)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-6 text-center shadow-2xl"
+            className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl bg-[var(--theme-surface)] p-5 text-center shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="text-left">
-                <h2 className="font-display text-xl font-semibold text-[var(--theme-ink)]">
-                  {qrModalSession.eventTitle}
-                </h2>
-                <p className="font-mono text-[11px] text-[var(--theme-ink-muted)]">
-                  {qrModalSession.id}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQrModalSession(null)}
-                aria-label="Close QR code modal"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--theme-ink-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]"
-              >
+            <div className="flex w-full items-center justify-between">
+              <h3 className="truncate font-display text-lg font-semibold">
+                {qrModal.session.eventTitle}
+              </h3>
+              <button type="button" onClick={() => setQrModal(null)} aria-label="Close">
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="mt-4 flex justify-center rounded-xl border border-[var(--theme-hairline)] bg-white p-4">
-              {qrModalDataUrl ? (
-                <img
-                  src={qrModalDataUrl}
-                  alt={`QR code for session ${qrModalSession.id}`}
-                  className="h-60 w-60 object-contain"
-                />
-              ) : (
-                <div className="flex h-60 w-60 items-center justify-center">
-                  <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-ink-muted)]" />
-                </div>
-              )}
+            <div className="rounded-xl border border-[var(--theme-hairline)] bg-white p-2.5">
+              <img src={qrModal.dataUrl} alt="Session QR code" className="h-52 w-52 object-contain" />
             </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-2.5">
-              {qrModalDataUrl && (
-                <a
-                  href={qrModalDataUrl}
-                  download={`qr-${qrModalSession.id}.png`}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[var(--theme-ink)] px-3 py-2 text-xs font-semibold text-[var(--theme-surface)] hover:opacity-90"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download QR</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleCopyQrLink()}
-                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-canvas)] px-3 py-2 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)]"
-              >
-                {qrCopied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Copy Link</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                const sid = qrModalSession.id;
-                setQrModalSession(null);
-                onOpenSession(sid);
-              }}
-              className="mt-2.5 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-4 py-2 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Open Download Page</span>
-            </button>
+            <p className="font-mono text-[11px] text-[var(--theme-ink-muted)]">
+              {qrModal.session.id}
+            </p>
           </div>
         </div>
       )}
