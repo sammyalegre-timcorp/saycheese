@@ -33,10 +33,12 @@ import {
 import {auth} from '../lib/firebase.ts';
 import {
   deleteFirestoreSession,
+  invalidatePreviewThumbCache,
   listAllDevicesAndSessionsForAdmin,
   recoverFirestoreSession,
   saveSessionAssetToFirestore,
   softDeleteFirestoreSession,
+  subscribeAdminDeviceChanges,
   type DeviceFolderSummary,
 } from '../lib/firebaseSessions.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
@@ -133,6 +135,9 @@ export function AdminPage({
   const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
   const hasLoadedDbRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const lastFetchedAtRef = useRef(0);
+  const isFetchingRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -148,48 +153,87 @@ export function AdminPage({
     setSettings(s);
   }, []);
 
-  const loadDatabase = useCallback(async (silent = false) => {
-    const seq = ++loadSeqRef.current;
-    if (silent && hasLoadedDbRef.current) {
-      setIsRefreshing(true);
-    } else {
-      setLoadingSessions(true);
-    }
-    try {
-      const {devices: devList, sessions: sessList} = await listAllDevicesAndSessionsForAdmin();
-      if (seq !== loadSeqRef.current) return;
-      setDevices(devList);
-      setSessions(sessList);
-      hasLoadedDbRef.current = true;
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoadingSessions(false);
-        setIsRefreshing(false);
+  const loadDatabase = useCallback(
+    async (silent = false, options?: {includeLocalSync?: boolean}) => {
+      if (isFetchingRef.current) {
+        pendingRefreshRef.current = true;
+        return;
       }
-    }
-  }, []);
+      isFetchingRef.current = true;
+      const seq = ++loadSeqRef.current;
+      if (silent && hasLoadedDbRef.current) {
+        setIsRefreshing(true);
+      } else {
+        setLoadingSessions(true);
+      }
+      try {
+        const {devices: devList, sessions: sessList} =
+          await listAllDevicesAndSessionsForAdmin(options);
+        if (seq !== loadSeqRef.current) return;
+        setDevices(devList);
+        setSessions(sessList);
+        hasLoadedDbRef.current = true;
+        lastFetchedAtRef.current = Date.now();
+      } finally {
+        isFetchingRef.current = false;
+        if (seq === loadSeqRef.current) {
+          setLoadingSessions(false);
+          setIsRefreshing(false);
+        }
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          window.setTimeout(() => {
+            void loadDatabase(true, {includeLocalSync: false});
+          }, 1000);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isAdmin) return;
     void loadSettings();
-    void loadDatabase(false);
+    void loadDatabase(false, {includeLocalSync: true});
   }, [isAdmin, loadSettings, loadDatabase]);
 
-  // Automatically refresh the database list whenever a filter changes
-  const filterKey = `${selectedDevice}|${eventTitleFilter}|${datePreset}|${customDate}|${statusFilter}|${searchQuery}`;
-  const lastFilterKeyRef = useRef(filterKey);
+  // Listen to lightweight /devices metadata for live updates when any device saves a new session
   useEffect(() => {
-    if (!isAdmin || !hasLoadedDbRef.current) {
-      lastFilterKeyRef.current = filterKey;
-      return;
-    }
-    if (lastFilterKeyRef.current === filterKey) return;
-    lastFilterKeyRef.current = filterKey;
-    const timer = window.setTimeout(() => {
-      void loadDatabase(true);
-    }, 220);
-    return () => window.clearTimeout(timer);
-  }, [isAdmin, filterKey, loadDatabase]);
+    if (!isAdmin || tab !== 'sessions') return;
+    let debounceTimer: number | null = null;
+    const triggerDebouncedRefresh = (includeLocalSync = false) => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void loadDatabase(true, {includeLocalSync});
+      }, 2500);
+    };
+
+    const unsub = subscribeAdminDeviceChanges(() => {
+      triggerDebouncedRefresh(false);
+    });
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastFetchedAtRef.current >= 45_000) {
+        void loadDatabase(true, {includeLocalSync: false});
+      }
+    };
+
+    const handleOnline = () => {
+      void loadDatabase(true, {includeLocalSync: true});
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      unsub();
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isAdmin, tab, loadDatabase]);
 
   const handleAdminSignIn = async () => {
     setAuthError('');
@@ -273,6 +317,7 @@ export function AdminPage({
         blob: mp4.blob,
         durationMs: mp4.durationMs,
       });
+      invalidatePreviewThumbCache(s.id, s.deviceId);
       setSessions((prev) =>
         prev.map((item) =>
           item.id === s.id
@@ -336,6 +381,7 @@ export function AdminPage({
     const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
     await deleteFirestoreSession(s.id, devId);
     await deleteAdminSession(s.id);
+    invalidatePreviewThumbCache(s.id, s.deviceId);
     setSessions((prev) => prev.filter((item) => item.id !== s.id));
   };
 

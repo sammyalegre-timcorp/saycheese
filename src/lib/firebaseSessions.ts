@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -589,40 +590,77 @@ async function hydrateSessionAssets(
   return base;
 }
 
+interface CachedThumbEntry {
+  finalPhoto: BoothSession['finalPhoto'];
+  finalVideo?: BoothSession['finalVideo'];
+  cachedAt: number;
+  hasFinal: boolean;
+}
+
+const previewThumbCache = new Map<string, CachedThumbEntry>();
+const MISSING_THUMB_TTL_MS = 45_000;
+
+function getThumbCacheKey(sessionId: string, deviceId?: string): string {
+  return `${deviceId || 'legacy'}:${sessionId}`;
+}
+
+export function invalidatePreviewThumbCache(sessionId: string, deviceId?: string): void {
+  previewThumbCache.delete(getThumbCacheKey(sessionId, deviceId));
+}
+
 async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
   if (s.finalPhoto?.url) return s;
+
+  const cacheKey = getThumbCacheKey(s.id, s.deviceId);
+  const cached = previewThumbCache.get(cacheKey);
+  if (
+    cached &&
+    (cached.hasFinal || Date.now() - cached.cachedAt < MISSING_THUMB_TTL_MS)
+  ) {
+    return {
+      ...s,
+      finalPhoto: cached.finalPhoto,
+      finalVideo: cached.finalVideo ?? s.finalVideo,
+    };
+  }
+
   try {
     const localMedia = await getLocalSessionMedia(s.id);
     const localFinal = localMedia.find((m) => m.kind === 'final');
     if (localFinal) {
       const url = URL.createObjectURL(localFinal.blob);
       const localVid = localMedia.find((m) => m.kind === 'final-video');
-      return {
-        ...s,
-        finalPhoto: {
-          filename: localFinal.filename,
-          mimeType: localFinal.mimeType,
-          size: localFinal.size,
-          url,
-          downloadUrl: url,
-        },
-        finalVideo: localVid
-          ? {
-              filename: localVid.filename,
-              mimeType: localVid.mimeType,
-              size: localVid.size,
-              durationMs: localVid.durationMs,
-              url: URL.createObjectURL(localVid.blob),
-            }
-          : s.finalVideo,
+      const finalPhoto = {
+        filename: localFinal.filename,
+        mimeType: localFinal.mimeType,
+        size: localFinal.size,
+        url,
+        downloadUrl: url,
       };
+      const finalVideo = localVid
+        ? {
+            filename: localVid.filename,
+            mimeType: localVid.mimeType,
+            size: localVid.size,
+            durationMs: localVid.durationMs,
+            url: URL.createObjectURL(localVid.blob),
+          }
+        : s.finalVideo;
+      previewThumbCache.set(cacheKey, {
+        finalPhoto,
+        finalVideo,
+        cachedAt: Date.now(),
+        hasFinal: true,
+      });
+      return {...s, finalPhoto, finalVideo};
     }
 
-    const assetRef = doc(
-      getSessionAssetsCollectionRef(s.id, s.deviceId),
-      'final'
-    );
-    const snap = await getDoc(assetRef);
+    const assetsCol = getSessionAssetsCollectionRef(s.id, s.deviceId);
+    const [snap, vidSnap] = await Promise.all([
+      getDoc(doc(assetsCol, 'final')),
+      getDoc(doc(assetsCol, 'final-video')),
+    ]);
+
     let finalPhoto = s.finalPhoto;
     if (snap.exists()) {
       const asset = snap.data() as FirestoreAssetDoc;
@@ -637,12 +675,6 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
       }
     }
 
-    // Also grab lightweight final-video metadata so Admin/Gallery can show WebM->MP4 status badge
-    const vidRef = doc(
-      getSessionAssetsCollectionRef(s.id, s.deviceId),
-      'final-video'
-    );
-    const vidSnap = await getDoc(vidRef);
     let finalVideo = s.finalVideo;
     if (vidSnap.exists()) {
       const vAsset = vidSnap.data() as FirestoreAssetDoc;
@@ -657,6 +689,13 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
         };
       }
     }
+
+    previewThumbCache.set(cacheKey, {
+      finalPhoto,
+      finalVideo,
+      cachedAt: Date.now(),
+      hasFinal: Boolean(finalPhoto?.url),
+    });
 
     return {...s, finalPhoto, finalVideo};
   } catch {
@@ -906,58 +945,106 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
 }
 
 /**
+ * Subscribes to the lightweight /devices metadata collection so the Admin page
+ * detects new sessions from any device in real time without polling or re-reading assets.
+ */
+export function subscribeAdminDeviceChanges(onDeviceActivity: () => void): () => void {
+  let initialSnapshot = true;
+  let lastSignature = '';
+
+  const q = query(collection(db, DEVICES_COLLECTION), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sig = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const ts =
+            data.lastSeenAt instanceof Timestamp
+              ? data.lastSeenAt.toMillis()
+              : typeof data.lastSeenAt === 'string'
+                ? data.lastSeenAt
+                : '';
+          return `${d.id}:${ts}`;
+        })
+        .sort()
+        .join('|');
+
+      if (initialSnapshot) {
+        initialSnapshot = false;
+        lastSignature = sig;
+        return;
+      }
+      if (sig !== lastSignature) {
+        lastSignature = sig;
+        onDeviceActivity();
+      }
+    },
+    (error) => {
+      console.warn('Admin live device listener paused:', error);
+    }
+  );
+}
+
+/**
  * Admin-only: Lists ALL device folders, all sessions across devices, and legacy sessions.
  * Uses unordered queries and client-side sorting so no session with missing or string
- * createdAt is ever omitted from the Admin view.
+ * createdAt is ever omitted from the Admin view, and reuses cached preview thumbnails.
  */
-export async function listAllDevicesAndSessionsForAdmin(): Promise<{
+export async function listAllDevicesAndSessionsForAdmin(options?: {
+  includeLocalSync?: boolean;
+}): Promise<{
   devices: DeviceFolderSummary[];
   sessions: BoothSession[];
 }> {
-  // First make sure any local offline sessions on this Admin device are uploaded too
-  await syncPendingLocalSessionsToFirestore().catch(() => 0);
+  // Only run local offline-queue sync when requested (initial load / reconnect)
+  if (options?.includeLocalSync) {
+    await syncPendingLocalSessionsToFirestore().catch(() => 0);
+  }
 
   const devices: DeviceFolderSummary[] = [];
   const allSessions: BoothSession[] = [];
   const seenKeys = new Set<string>();
 
   try {
-    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(500)));
-    for (const d of devSnap.docs) {
-      const data = d.data();
-      const devId = d.id;
-      const lastSeen =
-        data.lastSeenAt instanceof Timestamp
-          ? data.lastSeenAt.toDate().toISOString()
-          : typeof data.lastSeenAt === 'string'
-            ? data.lastSeenAt
-            : new Date().toISOString();
+    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(200)));
+    await Promise.all(
+      devSnap.docs.map(async (d) => {
+        const data = d.data();
+        const devId = d.id;
+        const lastSeen =
+          data.lastSeenAt instanceof Timestamp
+            ? data.lastSeenAt.toDate().toISOString()
+            : typeof data.lastSeenAt === 'string'
+              ? data.lastSeenAt
+              : new Date().toISOString();
 
-      let devSessionCount = 0;
-      try {
-        const sSnap = await getDocs(
-          query(collection(db, DEVICES_COLLECTION, devId, 'sessions'), limit(500))
-        );
-        devSessionCount = sSnap.size;
-        for (const sd of sSnap.docs) {
-          const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, devId);
-          const key = `${devId}:${parsed.id}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            allSessions.push(parsed);
+        let devSessionCount = 0;
+        try {
+          const sSnap = await getDocs(
+            query(collection(db, DEVICES_COLLECTION, devId, 'sessions'), limit(200))
+          );
+          devSessionCount = sSnap.size;
+          for (const sd of sSnap.docs) {
+            const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, devId);
+            const key = `${devId}:${parsed.id}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              allSessions.push(parsed);
+            }
           }
+        } catch (err) {
+          console.warn(`Could not read sessions for device ${devId}:`, err);
         }
-      } catch (err) {
-        console.warn(`Could not read sessions for device ${devId}:`, err);
-      }
 
-      devices.push({
-        deviceId: devId,
-        label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
-        sessionCount: devSessionCount,
-        lastSeenAt: lastSeen,
-      });
-    }
+        devices.push({
+          deviceId: devId,
+          label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
+          sessionCount: devSessionCount,
+          lastSeenAt: lastSeen,
+        });
+      })
+    );
   } catch (err) {
     console.warn('Could not list devices for admin:', err);
   }
@@ -993,17 +1080,18 @@ export async function listAllDevicesAndSessionsForAdmin(): Promise<{
     return tb - ta;
   });
 
-  // Hydrate preview thumbnails in manageable batches so all recent/visible rows render cleanly
+  // Hydrate thumbnails in parallel chunks — cached entries return immediately (0 reads)
   const toHydrate = sorted.slice(0, 200);
   const rest = sorted.slice(200);
   const hydrated: BoothSession[] = [];
-  const CHUNK = 12;
+  const CHUNK = 16;
   for (let i = 0; i < toHydrate.length; i += CHUNK) {
     const batch = toHydrate.slice(i, i + CHUNK);
     const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
     hydrated.push(...done);
   }
 
+  devices.sort((a, b) => (a.lastSeenAt < b.lastSeenAt ? 1 : -1));
   return {devices, sessions: [...hydrated, ...rest]};
 }
 
