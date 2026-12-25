@@ -12,6 +12,8 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: 'script',
+        includeManifestIcons: false,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -33,17 +35,19 @@ export default defineConfig(() => {
           start_url: '/',
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -51,17 +55,31 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,json}'],
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/sw\.js$/, /^\/manifest\.webmanifest$/],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2,json}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           runtimeCaching: [
+            {
+              urlPattern: /\/api\/settings$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'booth-settings-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {maxEntries: 5, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'google-fonts-stylesheets',
                 expiration: {maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365},
+                cacheableResponse: {statuses: [0, 200]},
               },
             },
             {
@@ -70,6 +88,15 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'google-fonts-webfonts',
                 expiration: {maxEntries: 40, maxAgeSeconds: 60 * 60 * 24 * 365},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: ({request}) => request.destination === 'image',
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'booth-images-cache',
+                expiration: {maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 30},
                 cacheableResponse: {statuses: [0, 200]},
               },
             },

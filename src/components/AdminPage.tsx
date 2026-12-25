@@ -371,9 +371,20 @@ export function AdminPage({
             </p>
           )}
           {authError && (
-            <p className="mt-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700">
-              {authError}
-            </p>
+            <div className="mt-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700">
+              <p>{authError}</p>
+              {authError.includes('authentication/settings') && (
+                <a
+                  href="https://console.firebase.google.com/project/bold-willow-z0z9n/authentication/settings"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1 font-semibold underline"
+                >
+                  <span>Open Firebase Authorized Domains</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
           )}
 
           <div className="mt-5 flex flex-col gap-2.5">

@@ -28,6 +28,7 @@ import {
 } from '../shared/types.ts';
 import {READY_MADE_THEMES} from '../shared/themes.ts';
 import {generateAdminTheme} from '../lib/api.ts';
+import {PWAInstallButton} from './PWAInstallButton.tsx';
 import {ThemeEmblem} from './ThemeBackdrop.tsx';
 
 interface WelcomePageProps {
@@ -150,6 +151,8 @@ export function WelcomePage({
               <span>Admin</span>
             </button>
           )}
+
+          <PWAInstallButton />
 
           <button
             type="button"
