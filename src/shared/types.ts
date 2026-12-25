@@ -42,7 +42,7 @@ export function getFontSizeMultiplier(scale?: FontSizeScale): number {
   return FONT_SIZE_OPTIONS.find((opt) => opt.id === scale)?.multiplier ?? 1.0;
 }
 
-export const ADMIN_EMAIL = 'sammyalegre.tim@gmail.com';
+export const ADMIN_EMAIL = 'ashatmnaenliocalegre@gmail.com';
 export const GUEST_RETENTION_DAYS = 7;
 
 export type ThemeFontDisplay =

@@ -7,6 +7,7 @@ import {
   LogOut,
   Palette,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   User,
   X,
@@ -33,9 +34,11 @@ interface WelcomePageProps {
   fontDisplay: ThemeFontDisplay;
   fontSizeScale: FontSizeScale;
   authUser: {uid: string; email: string; displayName: string} | null;
+  isAdmin?: boolean;
   isGuest: boolean;
   onStart: () => void;
   onOpenGallery: () => void;
+  onOpenAdmin?: () => void;
   onSaveDevicePreset: (patch: {
     brandName?: string;
     theme?: BoothTheme;
@@ -56,9 +59,11 @@ export function WelcomePage({
   fontDisplay,
   fontSizeScale,
   authUser,
+  isAdmin = false,
   isGuest,
   onStart,
   onOpenGallery,
+  onOpenAdmin,
   onSaveDevicePreset,
   onResetDevicePreset,
   onSwitchAccount,
@@ -114,6 +119,18 @@ export function WelcomePage({
           <span className="hidden text-xs font-medium text-[var(--theme-ink-muted)] tabular-nums sm:inline md:text-sm">
             6–9 Shots · {settings.countdownSeconds}s Timer
           </span>
+
+          {isAdmin && onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              title="Open Admin Dashboard"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-2.5 py-1 text-xs font-semibold text-[var(--theme-accent-text)] transition-colors hover:bg-[var(--theme-accent-hover)] whitespace-nowrap"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Admin</span>
+            </button>
+          )}
 
           <button
             type="button"

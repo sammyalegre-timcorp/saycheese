@@ -46,6 +46,7 @@ import {
   type RenderedVideoStrip,
 } from './lib/videoStripRenderer.ts';
 import {
+  ADMIN_EMAIL,
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
   getFontStack,
@@ -119,7 +120,12 @@ export default function App() {
   const [devicePreset, setDevicePreset] = useState<DevicePreset | null>(() =>
     loadDevicePreset(deviceId)
   );
-  const [authUser, setAuthUser] = useState<{uid: string; email: string; displayName: string} | null>(null);
+  const [authUser, setAuthUser] = useState<{
+    uid: string;
+    email: string;
+    displayName: string;
+    emailVerified: boolean;
+  } | null>(null);
   const [guestEntered, setGuestEntered] = useState<boolean>(() => Boolean(loadGuestEntry()));
   const [showGallery, setShowGallery] = useState<boolean>(false);
   const [sessionReturnTarget, setSessionReturnTarget] = useState<SessionReturnTarget>('welcome');
@@ -186,6 +192,7 @@ export default function App() {
           uid: u.uid,
           email: u.email || '',
           displayName: u.displayName || u.email || 'User',
+          emailVerified: Boolean(u.emailVerified),
         });
       } else {
         setAuthUser(null);
@@ -193,6 +200,11 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  const isAdmin = Boolean(
+    authUser?.emailVerified &&
+      authUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+  );
 
   useEffect(() => {
     applyThemeToDocument(effectiveTheme, effectiveFontDisplay);
@@ -910,10 +922,13 @@ export default function App() {
             saveGuestEntry();
             setGuestEntered(true);
           }}
-          onSignedIn={(u) => {
+          onSignedIn={(u, isAdminMatch) => {
             clearGuestEntry();
             setGuestEntered(false);
             setAuthUser(u);
+            if (isAdminMatch) {
+              navigate('/admin');
+            }
           }}
         />
         <OfflineIndicator />
@@ -944,6 +959,7 @@ export default function App() {
           fontDisplay={effectiveFontDisplay}
           fontSizeScale={effectiveFontSize}
           authUser={authUser}
+          isAdmin={isAdmin}
           isGuest={effectiveIsGuest}
           onStart={() => {
             void refreshSettings();
@@ -951,6 +967,7 @@ export default function App() {
             setStep('layout');
           }}
           onOpenGallery={() => setShowGallery(true)}
+          onOpenAdmin={() => navigate('/admin')}
           onSaveDevicePreset={handleSaveDevicePreset}
           onResetDevicePreset={handleResetDevicePreset}
           onSwitchAccount={handleSwitchAccount}
@@ -1075,9 +1092,11 @@ export default function App() {
         fontDisplay={effectiveFontDisplay}
         fontSizeScale={effectiveFontSize}
         authUser={authUser}
+        isAdmin={isAdmin}
         isGuest={effectiveIsGuest}
         onStart={() => setStep('layout')}
         onOpenGallery={() => setShowGallery(true)}
+        onOpenAdmin={() => navigate('/admin')}
         onSaveDevicePreset={handleSaveDevicePreset}
         onResetDevicePreset={handleResetDevicePreset}
         onSwitchAccount={handleSwitchAccount}
