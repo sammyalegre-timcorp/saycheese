@@ -211,10 +211,11 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
               value={selectedEventTitle}
               onChange={(e) => setSelectedEventTitle(e.target.value)}
               className="min-h-[38px] bg-transparent pr-2 text-xs font-medium text-[var(--theme-ink)] focus:outline-none sm:text-sm"
+              style={{colorScheme: 'light'}}
             >
-              <option value="all">All Events</option>
+              <option value="all" className="bg-white text-neutral-900">All Events</option>
               {eventTitles.map((title) => (
-                <option key={title} value={title}>
+                <option key={title} value={title} className="bg-white text-neutral-900">
                   {title}
                 </option>
               ))}
@@ -228,11 +229,12 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
               value={datePreset}
               onChange={(e) => setDatePreset(e.target.value as DateFilterPreset)}
               className="min-h-[38px] bg-transparent pr-2 text-xs font-medium text-[var(--theme-ink)] focus:outline-none sm:text-sm"
+              style={{colorScheme: 'light'}}
             >
-              <option value="all">All Dates</option>
-              <option value="today">Today</option>
-              <option value="week">Last 7 Days</option>
-              <option value="custom">Specific Date</option>
+              <option value="all" className="bg-white text-neutral-900">All Dates</option>
+              <option value="today" className="bg-white text-neutral-900">Today</option>
+              <option value="week" className="bg-white text-neutral-900">Last 7 Days</option>
+              <option value="custom" className="bg-white text-neutral-900">Specific Date</option>
             </select>
           </div>
 

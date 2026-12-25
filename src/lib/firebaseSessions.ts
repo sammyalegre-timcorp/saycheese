@@ -798,40 +798,157 @@ export async function listMyDeviceSessions(deviceId?: string): Promise<BoothSess
 }
 
 /**
+ * Uploads any sessions stored locally in IndexedDB that are missing in Firestore
+ * (for example, sessions captured while offline) so they appear in Admin once online.
+ */
+let isSyncingLocal = false;
+export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Promise<number> {
+  if (isSyncingLocal) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  isSyncingLocal = true;
+  let uploaded = 0;
+
+  try {
+    const myDeviceId = deviceId || getOrCreateDeviceId();
+    const localMetas = await listLocalDeviceSessions(myDeviceId);
+    if (localMetas.length === 0) return 0;
+
+    for (const meta of localMetas) {
+      if (!meta.id || meta.deletedAt) continue;
+      const docRef = doc(db, DEVICES_COLLECTION, myDeviceId, 'sessions', meta.id);
+      try {
+        const snap = await getDoc(docRef);
+        if (snap.exists()) {
+          // Ensure final asset exists remotely if we have it locally
+          const localMedia = await getLocalSessionMedia(meta.id);
+          const localFinal = localMedia.find((m) => m.kind === 'final');
+          if (localFinal) {
+            const finalRef = doc(db, DEVICES_COLLECTION, myDeviceId, 'sessions', meta.id, 'assets', 'final');
+            const finalSnap = await getDoc(finalRef).catch(() => null);
+            if (finalSnap && !finalSnap.exists()) {
+              await saveSessionAssetToFirestore({
+                sessionId: meta.id,
+                deviceId: myDeviceId,
+                kind: 'final',
+                filename: localFinal.filename || 'final.jpg',
+                blob: localFinal.blob,
+              });
+            }
+          }
+          continue;
+        }
+
+        const localMedia = await getLocalSessionMedia(meta.id);
+        const photoCount = localMedia.filter((m) => m.kind === 'photo').length || meta.selectedIndices.length;
+        const videoCount = localMedia.filter((m) => m.kind === 'video').length;
+
+        const sessionObj: BoothSession = {
+          id: meta.id,
+          deviceId: myDeviceId,
+          ownerUid: meta.ownerUid || '',
+          ownerEmail: meta.ownerEmail || '',
+          isGuest: meta.isGuest ?? true,
+          expiresAt: meta.expiresAt || null,
+          deletedAt: meta.deletedAt || null,
+          createdAt: meta.createdAt || new Date().toISOString(),
+          layoutId: (meta.layoutId as LayoutId) || 'strip-4',
+          filterId: (meta.filterId as FilterId) || 'original',
+          faceFilterId: (meta.faceFilterId as FaceFilterId) || 'none',
+          borderColorId: (meta.borderColorId as BorderColorId) || 'white',
+          stripFont: meta.stripFont as ThemeFontDisplay | undefined,
+          stripFontSize: meta.stripFontSize as FontSizeScale | undefined,
+          selectedIndices: Array.isArray(meta.selectedIndices) ? meta.selectedIndices : [],
+          eventTitle: meta.eventTitle || 'Event Photo Booth',
+          layoutFooterText: meta.layoutFooterText || '',
+          finalPhoto: null,
+          photos: [],
+          videos: [],
+          shareUrl: meta.shareUrl || buildSessionShareUrl(meta.id, myDeviceId),
+        };
+
+        await saveSessionToFirestore(sessionObj, {
+          photoCount,
+          videoCount,
+          isGuest: sessionObj.isGuest,
+        });
+
+        const localFinal = localMedia.find((m) => m.kind === 'final');
+        if (localFinal) {
+          await saveSessionAssetToFirestore({
+            sessionId: meta.id,
+            deviceId: myDeviceId,
+            kind: 'final',
+            filename: localFinal.filename || 'final.jpg',
+            blob: localFinal.blob,
+          });
+        }
+        const localFinalVid = localMedia.find((m) => m.kind === 'final-video');
+        if (localFinalVid) {
+          await saveSessionAssetToFirestore({
+            sessionId: meta.id,
+            deviceId: myDeviceId,
+            kind: 'final-video',
+            filename: localFinalVid.filename || 'final-video.mp4',
+            blob: localFinalVid.blob,
+            durationMs: localFinalVid.durationMs,
+          });
+        }
+        uploaded++;
+      } catch {
+        // Still offline or transient error; retry on next online event
+      }
+    }
+  } finally {
+    isSyncingLocal = false;
+  }
+
+  return uploaded;
+}
+
+/**
  * Admin-only: Lists ALL device folders, all sessions across devices, and legacy sessions.
+ * Uses unordered queries and client-side sorting so no session with missing or string
+ * createdAt is ever omitted from the Admin view.
  */
 export async function listAllDevicesAndSessionsForAdmin(): Promise<{
   devices: DeviceFolderSummary[];
   sessions: BoothSession[];
 }> {
+  // First make sure any local offline sessions on this Admin device are uploaded too
+  await syncPendingLocalSessionsToFirestore().catch(() => 0);
+
   const devices: DeviceFolderSummary[] = [];
   const allSessions: BoothSession[] = [];
+  const seenKeys = new Set<string>();
 
   try {
-    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(50)));
+    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(500)));
     for (const d of devSnap.docs) {
       const data = d.data();
       const devId = d.id;
       const lastSeen =
         data.lastSeenAt instanceof Timestamp
           ? data.lastSeenAt.toDate().toISOString()
-          : new Date().toISOString();
+          : typeof data.lastSeenAt === 'string'
+            ? data.lastSeenAt
+            : new Date().toISOString();
 
       let devSessionCount = 0;
       try {
         const sSnap = await getDocs(
-          query(
-            collection(db, DEVICES_COLLECTION, devId, 'sessions'),
-            orderBy('createdAt', 'desc'),
-            limit(60)
-          )
+          query(collection(db, DEVICES_COLLECTION, devId, 'sessions'), limit(500))
         );
         devSessionCount = sSnap.size;
         for (const sd of sSnap.docs) {
-          allSessions.push(docToBoothSession(sd.data() as FirestoreSessionDoc, devId));
+          const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, devId);
+          const key = `${devId}:${parsed.id}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            allSessions.push(parsed);
+          }
         }
-      } catch {
-        // Ignore individual device read failures
+      } catch (err) {
+        console.warn(`Could not read sessions for device ${devId}:`, err);
       }
 
       devices.push({
@@ -845,10 +962,10 @@ export async function listAllDevicesAndSessionsForAdmin(): Promise<{
     console.warn('Could not list devices for admin:', err);
   }
 
-  // Also include legacy top-level /sessions so Admin can view, convert to MP4, or recover them
+  // Also include legacy top-level /sessions (firestore.rules caps list limit at 100)
   try {
     const legacySnap = await getDocs(
-      query(collection(db, LEGACY_SESSIONS_COLLECTION), orderBy('createdAt', 'desc'), limit(80))
+      query(collection(db, LEGACY_SESSIONS_COLLECTION), limit(100))
     );
     if (legacySnap.size > 0) {
       devices.push({
@@ -858,16 +975,36 @@ export async function listAllDevicesAndSessionsForAdmin(): Promise<{
         lastSeenAt: new Date().toISOString(),
       });
       for (const d of legacySnap.docs) {
-        allSessions.push(docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy'));
+        const parsed = docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy');
+        const key = `legacy:${parsed.id}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          allSessions.push(parsed);
+        }
       }
     }
   } catch {
     // Non-admin or no legacy sessions
   }
 
-  const sorted = allSessions.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  const hydrated = await Promise.all(sorted.slice(0, 80).map((s) => hydratePreviewThumb(s)));
-  return {devices, sessions: hydrated};
+  const sorted = allSessions.sort((a, b) => {
+    const ta = Date.parse(a.createdAt) || 0;
+    const tb = Date.parse(b.createdAt) || 0;
+    return tb - ta;
+  });
+
+  // Hydrate preview thumbnails in manageable batches so all recent/visible rows render cleanly
+  const toHydrate = sorted.slice(0, 200);
+  const rest = sorted.slice(200);
+  const hydrated: BoothSession[] = [];
+  const CHUNK = 12;
+  for (let i = 0; i < toHydrate.length; i += CHUNK) {
+    const batch = toHydrate.slice(i, i + CHUNK);
+    const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
+    hydrated.push(...done);
+  }
+
+  return {devices, sessions: [...hydrated, ...rest]};
 }
 
 export async function softDeleteFirestoreSession(

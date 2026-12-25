@@ -43,6 +43,7 @@ import {consumeGoogleRedirectResult} from './lib/googleAuth.ts';
 import {
   saveSessionAssetToFirestore,
   saveSessionToFirestore,
+  syncPendingLocalSessionsToFirestore,
 } from './lib/firebaseSessions.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
 import {
@@ -249,7 +250,15 @@ export default function App() {
   useEffect(() => {
     void refreshSettings();
     void testFirestoreConnection();
-  }, [refreshSettings]);
+    void syncPendingLocalSessionsToFirestore(deviceId);
+
+    const handleOnline = () => {
+      void refreshSettings();
+      void syncPendingLocalSessionsToFirestore(deviceId);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [refreshSettings, deviceId]);
 
   const handleSaveDevicePreset = useCallback(
     (patch: {

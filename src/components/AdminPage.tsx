@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import {onAuthStateChanged, signOut} from 'firebase/auth';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {formatGoogleAuthError, signInWithGoogleSmart} from '../lib/googleAuth.ts';
 import {
   deleteAdminSession,
@@ -121,6 +121,7 @@ export function AdminPage({
   const [devices, setDevices] = useState<DeviceFolderSummary[]>([]);
   const [sessions, setSessions] = useState<BoothSession[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedDevice, setSelectedDevice] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [eventTitleFilter, setEventTitleFilter] = useState('all');
@@ -130,6 +131,8 @@ export function AdminPage({
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [batchProgress, setBatchProgress] = useState('');
   const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
+  const hasLoadedDbRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -145,22 +148,48 @@ export function AdminPage({
     setSettings(s);
   }, []);
 
-  const loadDatabase = useCallback(async () => {
-    setLoadingSessions(true);
+  const loadDatabase = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
+    if (silent && hasLoadedDbRef.current) {
+      setIsRefreshing(true);
+    } else {
+      setLoadingSessions(true);
+    }
     try {
       const {devices: devList, sessions: sessList} = await listAllDevicesAndSessionsForAdmin();
+      if (seq !== loadSeqRef.current) return;
       setDevices(devList);
       setSessions(sessList);
+      hasLoadedDbRef.current = true;
     } finally {
-      setLoadingSessions(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingSessions(false);
+        setIsRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!isAdmin) return;
     void loadSettings();
-    void loadDatabase();
+    void loadDatabase(false);
   }, [isAdmin, loadSettings, loadDatabase]);
+
+  // Automatically refresh the database list whenever a filter changes
+  const filterKey = `${selectedDevice}|${eventTitleFilter}|${datePreset}|${customDate}|${statusFilter}|${searchQuery}`;
+  const lastFilterKeyRef = useRef(filterKey);
+  useEffect(() => {
+    if (!isAdmin || !hasLoadedDbRef.current) {
+      lastFilterKeyRef.current = filterKey;
+      return;
+    }
+    if (lastFilterKeyRef.current === filterKey) return;
+    lastFilterKeyRef.current = filterKey;
+    const timer = window.setTimeout(() => {
+      void loadDatabase(true);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [isAdmin, filterKey, loadDatabase]);
 
   const handleAdminSignIn = async () => {
     setAuthError('');
@@ -323,6 +352,14 @@ export function AdminPage({
     }
     return Array.from(set).sort();
   }, [sessions]);
+
+  const deviceLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devices) {
+      map.set(d.deviceId, d.label || d.deviceId);
+    }
+    return map;
+  }, [devices]);
 
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -498,14 +535,19 @@ export function AdminPage({
                 <Database className="h-5 w-5 text-[var(--theme-accent)]" />
                 <div>
                   <h2 className="font-display text-xl font-semibold">All Device Folders</h2>
-                  <p className="text-xs text-[var(--theme-ink-muted)]">
-                    {sessions.length} total session{sessions.length === 1 ? '' : 's'} across {devices.length} folder{devices.length === 1 ? '' : 's'}
+                  <p className="flex items-center gap-1.5 text-xs text-[var(--theme-ink-muted)]">
+                    <span>
+                      {filteredSessions.length} shown · {sessions.length} total session{sessions.length === 1 ? '' : 's'} across {devices.length} folder{devices.length === 1 ? '' : 's'}
+                    </span>
+                    {isRefreshing && (
+                      <Loader2 className="inline h-3 w-3 animate-spin text-[var(--theme-accent)]" />
+                    )}
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {webmSessions.length > 0 && (
+              {webmSessions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handleBatchFixAllToMp4()}
@@ -519,17 +561,8 @@ export function AdminPage({
                     )}
                     <span>Fix All to MP4 ({webmSessions.length})</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void loadDatabase()}
-                  disabled={loadingSessions}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold hover:border-[var(--theme-ink)]"
-                >
-                  <RotateCcw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
             {batchProgress && (
@@ -538,7 +571,7 @@ export function AdminPage({
               </div>
             )}
 
-            {/* Filters */}
+            {/* Filters (auto-refresh list on change; explicit readable dropdown colors) */}
             <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-3.5 sm:grid-cols-2 lg:grid-cols-5">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--theme-ink-muted)]" />
@@ -547,56 +580,59 @@ export function AdminPage({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search title, email, ID..."
-                  className="min-h-[38px] w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] pl-9 pr-3 text-xs focus:border-[var(--theme-accent)] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] pl-9 pr-3 text-xs text-[var(--theme-ink)] placeholder:text-[var(--theme-ink-muted)] focus:border-[var(--theme-accent)] focus:outline-none"
                 />
               </div>
 
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-neutral-900">
+                <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
                 <select
                   aria-label="Filter by device folder"
                   value={selectedDevice}
                   onChange={(e) => setSelectedDevice(e.target.value)}
-                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
+                  style={{colorScheme: 'light'}}
+                  className="min-h-[36px] w-full bg-white text-xs font-medium text-neutral-900 focus:outline-none"
                 >
-                  <option value="all">All Devices ({devices.length})</option>
+                  <option value="all" className="bg-white text-neutral-900">All Devices ({devices.length})</option>
                   {devices.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
+                    <option key={d.deviceId} value={d.deviceId} className="bg-white text-neutral-900">
                       {d.label} · {d.deviceId.slice(0, 10)} ({d.sessionCount})
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
-                <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-neutral-900">
+                <Tag className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
                 <select
                   aria-label="Filter by event title"
                   value={eventTitleFilter}
                   onChange={(e) => setEventTitleFilter(e.target.value)}
-                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
+                  style={{colorScheme: 'light'}}
+                  className="min-h-[36px] w-full bg-white text-xs font-medium text-neutral-900 focus:outline-none"
                 >
-                  <option value="all">All Events</option>
+                  <option value="all" className="bg-white text-neutral-900">All Events</option>
                   {eventTitles.map((t) => (
-                    <option key={t} value={t}>
+                    <option key={t} value={t} className="bg-white text-neutral-900">
                       {t}
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5">
-                <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--theme-ink-muted)]" />
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-neutral-900">
+                <Calendar className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
                 <select
                   aria-label="Filter by date"
                   value={datePreset}
                   onChange={(e) => setDatePreset(e.target.value as DateFilterPreset)}
-                  className="min-h-[36px] w-full bg-transparent text-xs font-medium focus:outline-none"
+                  style={{colorScheme: 'light'}}
+                  className="min-h-[36px] w-full bg-white text-xs font-medium text-neutral-900 focus:outline-none"
                 >
-                  <option value="all">All Dates</option>
-                  <option value="today">Today</option>
-                  <option value="week">Last 7 Days</option>
-                  <option value="custom">Specific Date</option>
+                  <option value="all" className="bg-white text-neutral-900">All Dates</option>
+                  <option value="today" className="bg-white text-neutral-900">Today</option>
+                  <option value="week" className="bg-white text-neutral-900">Last 7 Days</option>
+                  <option value="custom" className="bg-white text-neutral-900">Specific Date</option>
                 </select>
               </div>
 
@@ -604,14 +640,15 @@ export function AdminPage({
                 aria-label="Filter by status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 text-xs font-medium focus:outline-none"
+                style={{colorScheme: 'light'}}
+                className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-xs font-medium text-neutral-900 focus:outline-none"
               >
-                <option value="active">Active Only</option>
-                <option value="saved">Saved Gmail</option>
-                <option value="guest">Guests (7-day)</option>
-                <option value="deleted">Deleted / Expired (Recover)</option>
-                <option value="webm">Needs MP4 Fix</option>
-                <option value="all">All Statuses</option>
+                <option value="active" className="bg-white text-neutral-900">Active Only</option>
+                <option value="saved" className="bg-white text-neutral-900">Saved Gmail/Email</option>
+                <option value="guest" className="bg-white text-neutral-900">Guests (7-day)</option>
+                <option value="deleted" className="bg-white text-neutral-900">Deleted / Expired (Recover)</option>
+                <option value="webm" className="bg-white text-neutral-900">Needs MP4 Fix</option>
+                <option value="all" className="bg-white text-neutral-900">All Statuses</option>
               </select>
 
               {datePreset === 'custom' && (
@@ -619,12 +656,13 @@ export function AdminPage({
                   type="date"
                   value={customDate}
                   onChange={(e) => setCustomDate(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 text-xs focus:outline-none"
+                  style={{colorScheme: 'light'}}
+                  className="min-h-[38px] rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-xs text-neutral-900 focus:outline-none"
                 />
               )}
             </div>
 
-            {loadingSessions ? (
+            {loadingSessions && sessions.length === 0 ? (
               <div className="flex justify-center py-16">
                 <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
               </div>
@@ -633,90 +671,144 @@ export function AdminPage({
                 No sessions match the selected filters.
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredSessions.map((s) => {
-                  const needsMp4 = isWebmVideo(s);
-                  const deleted = Boolean(s.deletedAt) || isExpiredGuest(s);
-                  const isBusy = convertingId === s.id;
-                  return (
-                    <article
-                      key={`${s.deviceId}-${s.id}`}
-                      className={`flex flex-col overflow-hidden rounded-xl border bg-[var(--theme-surface)] shadow-sm ${
-                        deleted ? 'border-amber-500/50 opacity-85' : 'border-[var(--theme-hairline)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenSession(s.id, s.deviceId)}
-                        className="flex h-52 w-full items-center justify-center bg-[var(--theme-surface-alt)] p-3"
-                      >
-                        {s.finalPhoto?.url ? (
-                          <img
-                            src={s.finalPhoto.url}
-                            alt={`Preview for ${s.eventTitle}`}
-                            className="h-full w-auto max-w-full rounded-[4px] object-contain shadow"
-                          />
-                        ) : (
-                          <span className="text-xs text-[var(--theme-ink-muted)]">No preview</span>
-                        )}
-                      </button>
+              <div className="overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] shadow-sm">
+                {/* Desktop Column Headers: Photo Preview — Event Name — Device — Dates */}
+                <div className="hidden grid-cols-[84px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-4 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--theme-ink-muted)] md:grid">
+                  <span>Photo Preview</span>
+                  <span>Event Name</span>
+                  <span>Device</span>
+                  <span>Dates</span>
+                  <span className="text-right">Actions</span>
+                </div>
 
-                      <div className="flex flex-1 flex-col gap-2 p-3.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h3 className="truncate font-display text-base font-semibold">
+                <ul className="divide-y divide-[var(--theme-hairline)]">
+                  {filteredSessions.map((s) => {
+                    const needsMp4 = isWebmVideo(s);
+                    const deleted = Boolean(s.deletedAt) || isExpiredGuest(s);
+                    const isBusy = convertingId === s.id;
+                    const devId = s.deviceId || 'legacy';
+                    const devLabel =
+                      devId === 'legacy'
+                        ? 'Legacy Booth'
+                        : deviceLabelMap.get(devId) || 'Booth Device';
+                    const createdText = new Date(s.createdAt).toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    });
+
+                    return (
+                      <li
+                        key={`${devId}-${s.id}`}
+                        className={`grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3 px-3.5 py-3 transition-colors hover:bg-[var(--theme-surface-alt)]/60 md:grid-cols-[84px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:gap-4 md:px-4 ${
+                          deleted ? 'opacity-80' : ''
+                        }`}
+                      >
+                        {/* 1. Photo Preview */}
+                        <button
+                          type="button"
+                          onClick={() => onOpenSession(s.id, s.deviceId)}
+                          className="flex h-20 w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-1 md:h-20 md:w-[84px]"
+                        >
+                          {s.finalPhoto?.url ? (
+                            <img
+                              src={s.finalPhoto.url}
+                              alt={`Preview for ${s.eventTitle}`}
+                              className="h-full w-auto max-w-full rounded-[3px] object-contain"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-[var(--theme-ink-muted)]">No preview</span>
+                          )}
+                        </button>
+
+                        {/* 2. Event Name */}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenSession(s.id, s.deviceId)}
+                              className="truncate text-left font-display text-sm font-semibold hover:underline md:text-base"
+                            >
                               {s.eventTitle}
-                            </h3>
-                            <p className="truncate text-[11px] text-[var(--theme-ink-muted)]">
-                              {new Date(s.createdAt).toLocaleString(undefined, {
-                                month: 'short',
-                                day: 'numeric',
-                                hour: 'numeric',
-                                minute: '2-digit',
-                              })}{' '}
-                              · {s.deviceId === 'legacy' ? 'Legacy' : s.deviceId?.slice(0, 10)}
-                            </p>
+                            </button>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                deleted
+                                  ? 'bg-red-500/15 text-red-700'
+                                  : s.isGuest
+                                    ? 'bg-amber-500/15 text-amber-800'
+                                    : 'bg-emerald-500/15 text-emerald-700'
+                              }`}
+                            >
+                              {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
+                            </span>
                           </div>
-                          <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              deleted
-                                ? 'bg-red-500/15 text-red-700'
-                                : s.isGuest
-                                  ? 'bg-amber-500/15 text-amber-800'
-                                  : 'bg-emerald-500/15 text-emerald-700'
-                            }`}
-                          >
-                            {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Gmail'}
-                          </span>
+                          {s.ownerEmail && (
+                            <p className="truncate text-[11px] text-[var(--theme-ink-muted)]">
+                              {s.ownerEmail}
+                            </p>
+                          )}
+                          {/* Mobile inline device + date */}
+                          <p className="truncate text-[11px] text-[var(--theme-ink-muted)] md:hidden">
+                            {devLabel} ({devId === 'legacy' ? 'Legacy' : devId.slice(0, 8)}) · {createdText}
+                          </p>
+                          {needsMp4 && (
+                            <button
+                              type="button"
+                              onClick={() => void convertSessionToMp4(s)}
+                              disabled={isBusy}
+                              className="inline-flex min-h-[26px] items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/10 px-2 text-[10px] font-semibold text-amber-900 hover:bg-amber-500/20 disabled:opacity-60"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="h-3 w-3" />
+                              )}
+                              <span>Convert MP4</span>
+                            </button>
+                          )}
                         </div>
 
-                        {s.ownerEmail && (
-                          <p className="truncate text-[11px] font-medium text-[var(--theme-ink-muted)]">
-                            {s.ownerEmail}
+                        {/* 3. Device (desktop) */}
+                        <div className="hidden min-w-0 md:block">
+                          <p className="truncate text-xs font-medium text-[var(--theme-ink)]">
+                            {devLabel}
                           </p>
-                        )}
+                          <p className="truncate font-mono text-[10px] text-[var(--theme-ink-muted)]">
+                            {devId === 'legacy' ? 'legacy' : devId.slice(0, 12)}
+                          </p>
+                        </div>
 
-                        {needsMp4 && (
-                          <button
-                            type="button"
-                            onClick={() => void convertSessionToMp4(s)}
-                            disabled={isBusy}
-                            className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/10 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/20 disabled:opacity-60"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Sparkles className="h-3 w-3" />
-                            )}
-                            <span>Convert Video to MP4</span>
-                          </button>
-                        )}
+                        {/* 4. Dates (desktop) */}
+                        <div className="hidden min-w-0 md:block">
+                          <p className="text-xs font-medium text-[var(--theme-ink)] tabular-nums">
+                            {createdText}
+                          </p>
+                          {deleted ? (
+                            <p className="text-[10px] font-medium text-red-700">
+                              {s.deletedAt ? 'In trash (recoverable)' : 'Expired guest (recoverable)'}
+                            </p>
+                          ) : s.isGuest && s.expiresAt ? (
+                            <p className="text-[10px] text-amber-700 tabular-nums">
+                              Expires{' '}
+                              {new Date(s.expiresAt).toLocaleDateString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                              })}
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-[var(--theme-ink-muted)]">Saved</p>
+                          )}
+                        </div>
 
-                        <div className="mt-auto flex items-center gap-1.5 pt-1">
+                        {/* Actions */}
+                        <div className="col-span-2 flex items-center justify-end gap-1.5 md:col-span-1">
                           <button
                             type="button"
                             onClick={() => onOpenSession(s.id, s.deviceId)}
-                            className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--theme-accent)] px-2 text-xs font-semibold text-[var(--theme-accent-text)]"
+                            className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg bg-[var(--theme-accent)] px-3 text-xs font-semibold text-[var(--theme-accent-text)]"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                             <span>Open</span>
@@ -734,7 +826,7 @@ export function AdminPage({
                               type="button"
                               onClick={() => void handleRecover(s)}
                               title="Recover session"
-                              className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2 text-xs font-semibold text-emerald-700"
+                              className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2.5 text-xs font-semibold text-emerald-700"
                             >
                               <Undo2 className="h-3.5 w-3.5" />
                               <span>Recover</span>
@@ -760,10 +852,10 @@ export function AdminPage({
                             </button>
                           )}
                         </div>
-                      </div>
-                    </article>
-                  );
-                })}
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             )}
           </section>
