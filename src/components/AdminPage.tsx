@@ -21,8 +21,9 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import {GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut} from 'firebase/auth';
+import {onAuthStateChanged, signOut} from 'firebase/auth';
 import {useCallback, useEffect, useMemo, useState} from 'react';
+import {formatGoogleAuthError, signInWithGoogleSmart} from '../lib/googleAuth.ts';
 import {
   deleteAdminSession,
   fetchBoothSettings,
@@ -107,7 +108,6 @@ export function AdminPage({
   const [emailVerified, setEmailVerified] = useState(false);
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
-  const [adminEmailInput, setAdminEmailInput] = useState('');
 
   const isAdmin =
     emailVerified && userEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase();
@@ -162,24 +162,13 @@ export function AdminPage({
     void loadDatabase();
   }, [isAdmin, loadSettings, loadDatabase]);
 
-  const handleAdminSignIn = async (hintEmail?: string) => {
+  const handleAdminSignIn = async () => {
     setAuthError('');
     setSigningIn(true);
     try {
-      const provider = new GoogleAuthProvider();
-      const params: Record<string, string> = {prompt: 'select_account'};
-      const clean = (hintEmail || '').trim().toLowerCase();
-      if (clean) {
-        params.login_hint = clean;
-      }
-      provider.setCustomParameters(params);
-      await signInWithPopup(auth, provider);
+      await signInWithGoogleSmart();
     } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setAuthError('Could not sign in with Google. Please try again.');
-      }
+      setAuthError(formatGoogleAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -372,49 +361,31 @@ export function AdminPage({
           </div>
           <h1 className="font-display text-2xl font-semibold">Admin Access</h1>
           <p className="mt-1.5 text-sm text-[var(--theme-ink-muted)]">
-            Sign in with the admin Google account to manage event defaults, recover guest files, and browse all device folders.
+            Sign in with your authorized account to manage event defaults, recover guest files, and browse all device folders.
           </p>
 
           {userEmail && (
             <p className="mt-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700">
-              Signed in as <strong>{userEmail}</strong>, which does not have admin access.
+              This account does not have admin access.
             </p>
           )}
           {authError && (
-            <p className="mt-3 text-xs text-red-700">{authError}</p>
+            <p className="mt-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700">
+              {authError}
+            </p>
           )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleAdminSignIn(adminEmailInput);
-            }}
-            className="mt-5 flex flex-col gap-2.5 text-left"
-          >
-            <div>
-              <label htmlFor="admin-email-input" className="text-xs font-semibold text-[var(--theme-ink)]">
-                Admin Gmail
-              </label>
-              <input
-                id="admin-email-input"
-                type="email"
-                value={adminEmailInput}
-                onChange={(e) => setAdminEmailInput(e.target.value)}
-                placeholder={ADMIN_EMAIL}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-accent)] focus:outline-none"
-              />
-            </div>
+          <div className="mt-5 flex flex-col gap-2.5">
             <button
-              type="submit"
+              type="button"
+              onClick={() => void handleAdminSignIn()}
               disabled={signingIn}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--theme-accent)] px-5 text-sm font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] disabled:opacity-60"
             >
               {signingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
-              <span>Verify &amp; Open Admin</span>
+              <span>Continue with Gmail/Email</span>
             </button>
-          </form>
 
-          <div className="mt-3 flex flex-col gap-2">
             {userEmail && (
               <button
                 type="button"
@@ -422,7 +393,7 @@ export function AdminPage({
                 className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--theme-hairline)] text-xs font-semibold text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)]"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out ({userEmail})</span>
+                <span>Sign Out</span>
               </button>
             )}
             <button

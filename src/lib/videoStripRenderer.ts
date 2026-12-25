@@ -154,7 +154,7 @@ function loadHiddenVideo(
     const video = document.createElement('video');
     video.src = objectUrl;
     video.muted = true;
-    video.loop = true;
+    video.loop = false;
     video.playsInline = true;
     video.preload = 'auto';
     video.setAttribute('muted', '');
@@ -452,8 +452,10 @@ async function encodeWithWebCodecsMp4(params: {
   const fps = 20;
   const frameIntervalMs = 1000 / fps;
   const frameDurationUs = Math.round(frameIntervalMs * 1000);
-  // ~900 kbps keeps the ~2.85s moving strip crisp, fast to send, and under Firestore's 700 KB limit
-  const config = await pickSupportedAvcConfig(width, height, fps, 900_000);
+  const totalDurationSec = Math.max(1, (clipDurationMs + freezeShotMs) / 1000);
+  // Dynamically target ~560 KB max so even longer countdown strips stay crisp & fit under Firestore's ~700 KB limit
+  const targetBitrate = Math.min(900_000, Math.max(380_000, Math.floor((560_000 * 8) / totalDurationSec)));
+  const config = await pickSupportedAvcConfig(width, height, fps, targetBitrate);
   if (!config) {
     return null;
   }
@@ -523,7 +525,7 @@ async function encodeWithWebCodecsMp4(params: {
       }
     }
 
-    // 2. Immediately append the 1-second flash + actual shot hold without extra wall-clock delay
+    // 2. Immediately append the frozen actual shot hold (no flash!) without extra wall-clock delay
     for (let j = 0; j < freezeFrames; j++) {
       if (encoderError) throw encoderError;
       if (signal?.aborted) throw createAbortError();
@@ -734,22 +736,24 @@ export async function renderVideoStrip(
       throw createAbortError();
     }
 
-    // Brisk, punchy moving strip: ~1.8s prep motion + crisp flash + 1.0s hold on the actual shot taken (~2.8s total)
-    const FREEZE_SHOT_MS = 1000;
-    const maxClipMs = prepared.reduce((acc, p) => {
+    // Countdown motion clip followed by a clean freeze on the exact actual photo taken (NO flash!)
+    const FREEZE_SHOT_MS = 1100;
+    const explicitMotionMs = prepared.reduce((acc, p) => Math.max(acc, p.durationMs || 0), 0);
+    const maxVidDurMs = prepared.reduce((acc, p) => {
       const vidDur = p.video && Number.isFinite(p.video.duration) ? p.video.duration * 1000 : 0;
-      return Math.max(acc, vidDur, p.durationMs);
+      return Math.max(acc, vidDur);
     }, 0);
-    const clipDurationMs = Math.min(1850, Math.max(1300, maxClipMs || 1800));
+    const resolvedMotionMs =
+      explicitMotionMs > 0
+        ? explicitMotionMs
+        : maxVidDurMs > FREEZE_SHOT_MS + 1000
+          ? maxVidDurMs - FREEZE_SHOT_MS
+          : maxVidDurMs || 2800;
+    const clipDurationMs = Math.min(4000, Math.max(1500, resolvedMotionMs));
     const targetDurationMs = clipDurationMs + FREEZE_SHOT_MS;
 
     const drawFrame = (elapsedMs = 0) => {
       const showFinalShot = elapsedMs >= clipDurationMs;
-      const flashElapsed = showFinalShot ? elapsedMs - clipDurationMs : -1;
-      const flashAlpha =
-        showFinalShot && flashElapsed >= 0 && flashElapsed < 160
-          ? (1 - flashElapsed / 160) * 0.68
-          : 0;
 
       // Single fast stamp of the pre-rendered frame & typography
       ctx.drawImage(bgCanvas, 0, 0);
@@ -809,10 +813,6 @@ export async function renderVideoStrip(
           );
         }
 
-        if (flashAlpha > 0) {
-          ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
-          ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-        }
         ctx.restore();
       }
     };

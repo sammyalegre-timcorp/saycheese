@@ -864,7 +864,37 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
+        watch: null,
       },
+      plugins: [
+        {
+          name: 'disable-dev-ws-client',
+          enforce: 'post',
+          transform(code, id) {
+            if (
+              id.includes('/vite/dist/client/client.mjs') ||
+              id.endsWith('/@vite/client')
+            ) {
+              let next = code.replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* WebSocket disabled in AI Studio middleware mode */'
+              );
+              next = next.replace(
+                'else throw new SendBeforeConnectError("send was called before connect");',
+                'else return;'
+              );
+              next = next.replace(
+                'else throw new SendBeforeConnectError("invoke was called before connect");',
+                'else return;'
+              );
+              if (next !== code) {
+                return {code: next, map: null};
+              }
+            }
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);

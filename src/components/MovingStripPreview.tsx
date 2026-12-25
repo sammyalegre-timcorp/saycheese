@@ -19,6 +19,7 @@ import {combineCssFilters, getFaceFilterById} from '../lib/faceFilters.ts';
 interface MovingStripSlot {
   photoUrl?: string;
   videoUrl?: string | null;
+  durationMs?: number;
 }
 
 interface MovingStripPreviewProps {
@@ -34,8 +35,8 @@ interface MovingStripPreviewProps {
   className?: string;
 }
 
-const PREVIEW_CLIP_MS = 1850;
-const PREVIEW_FREEZE_MS = 1000;
+const DEFAULT_CLIP_MS = 2800;
+const PREVIEW_FREEZE_MS = 1100;
 
 export function MovingStripPreview({
   layoutId,
@@ -60,13 +61,15 @@ export function MovingStripPreview({
   const titleFontStack = getFontStack(fontDisplay);
 
   const [showShotFreeze, setShowShotFreeze] = useState(false);
-  const [flashTick, setFlashTick] = useState(0);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
 
-  // Mirror the exported video: play prep clips -> flash -> hold actual photo for 1 sec -> loop
+  // Mirror the exported video: play countdown clips smoothly -> freeze cleanly on the actual photo (no flash!) -> loop
   useEffect(() => {
     let freezeTimer = 0;
     let loopTimer = 0;
+
+    const maxMotionMs = slots.reduce((acc, s) => Math.max(acc, s.durationMs || 0), 0);
+    const clipMs = Math.min(4000, Math.max(1500, maxMotionMs || DEFAULT_CLIP_MS));
 
     const startCycle = () => {
       setShowShotFreeze(false);
@@ -82,12 +85,11 @@ export function MovingStripPreview({
 
       freezeTimer = window.setTimeout(() => {
         setShowShotFreeze(true);
-        setFlashTick((t) => t + 1);
 
         loopTimer = window.setTimeout(() => {
           startCycle();
         }, PREVIEW_FREEZE_MS);
-      }, PREVIEW_CLIP_MS);
+      }, clipMs);
     };
 
     startCycle();
@@ -129,128 +131,120 @@ export function MovingStripPreview({
           boxShadow: `${outlineShadow}0 14px 38px -14px rgba(0,0,0,0.34)`,
         }}
       >
-      <div
-        className="absolute grid"
-        style={{
-          left: gridLeftPct,
-          top: gridTopPct,
-          width: gridWidthPct,
-          height: gridHeightPct,
-          gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
-          columnGap: colGapPct,
-          rowGap: rowGapPct,
-        }}
-      >
-        {Array.from({length: layout.photoCount}).map((_, i) => {
-          const slot = slots[i];
-          return (
-            <div
-              key={i}
-              className="relative h-full w-full min-h-0 overflow-hidden rounded-[2px] bg-[#1E1D1B]"
-            >
-              {slot?.videoUrl && (
-                <video
-                  ref={(el) => {
-                    videoRefs.current[i] = el;
-                  }}
-                  src={slot.videoUrl}
-                  poster={slot.photoUrl}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  className="h-full w-full object-cover"
-                  style={{filter: combinedFilter}}
-                />
-              )}
-              {slot?.photoUrl && (
-                <img
-                  src={slot.photoUrl}
-                  alt={`Selected shot ${i + 1}`}
-                  className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-100 ${
-                    showShotFreeze || !slot.videoUrl ? 'opacity-100' : 'opacity-0'
-                  }`}
-                  style={{filter: combinedFilter}}
-                />
-              )}
-              {faceFilter.id !== 'none' && faceFilter.tintColor && (faceFilter.tintAlpha ?? 0) > 0 && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    backgroundColor: faceFilter.tintColor,
-                    opacity: faceFilter.tintAlpha,
-                    mixBlendMode:
-                      faceFilter.tintBlendMode === 'multiply'
-                        ? 'multiply'
-                        : faceFilter.tintBlendMode === 'screen'
-                          ? 'screen'
-                          : 'soft-light',
-                  }}
-                />
-              )}
-              {faceFilter.id !== 'none' && faceFilter.contourAlpha > 0 && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.08) 28%, rgba(28,16,12,${faceFilter.contourAlpha}) 100%)`,
-                  }}
-                />
-              )}
-              {showShotFreeze && (
-                <div
-                  key={flashTick}
-                  aria-hidden="true"
-                  className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
-                />
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div
-        className="absolute flex flex-col items-center justify-center text-center"
-        style={{
-          left: gridLeftPct,
-          width: gridWidthPct,
-          top: footerTopPct,
-          height: footerHeightPct,
-        }}
-      >
         <div
-          className="mb-1.5 h-[1px] w-7 opacity-35"
-          style={{backgroundColor: border.subTextColor}}
-        />
-        <p
-          className="w-full truncate font-semibold leading-tight"
+          className="absolute grid"
           style={{
-            color: border.textColor,
-            fontFamily: titleFontStack,
-            fontSize: `${((isVertical ? 12 : 14) * fontScale).toFixed(1)}px`,
+            left: gridLeftPct,
+            top: gridTopPct,
+            width: gridWidthPct,
+            height: gridHeightPct,
+            gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
+            columnGap: colGapPct,
+            rowGap: rowGapPct,
           }}
         >
-          {eventTitle.trim() || 'Event Photo Booth'}
-        </p>
-        {footerLines.length > 0 && (
-          <div className="mt-1 flex w-full flex-col items-center gap-0.5">
-            {footerLines.map((line, idx) => (
-              <p
-                key={idx}
-                className="w-full truncate font-sans font-medium leading-tight"
-                style={{
-                  color: border.subTextColor,
-                  fontSize: `${((isVertical ? 7.5 : 9) * fontScale).toFixed(1)}px`,
-                }}
+          {Array.from({length: layout.photoCount}).map((_, i) => {
+            const slot = slots[i];
+            return (
+              <div
+                key={i}
+                className="relative h-full w-full min-h-0 overflow-hidden rounded-[2px] bg-[#1E1D1B]"
               >
-                {line}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
+                {slot?.videoUrl && (
+                  <video
+                    ref={(el) => {
+                      videoRefs.current[i] = el;
+                    }}
+                    src={slot.videoUrl}
+                    poster={slot.photoUrl}
+                    autoPlay
+                    muted
+                    playsInline
+                    className="h-full w-full object-cover"
+                    style={{filter: combinedFilter}}
+                  />
+                )}
+                {slot?.photoUrl && (
+                  <img
+                    src={slot.photoUrl}
+                    alt={`Selected shot ${i + 1}`}
+                    className={`absolute inset-0 h-full w-full object-cover ${
+                      showShotFreeze || !slot.videoUrl ? 'opacity-100' : 'opacity-0'
+                    }`}
+                    style={{filter: combinedFilter}}
+                  />
+                )}
+                {faceFilter.id !== 'none' && faceFilter.tintColor && (faceFilter.tintAlpha ?? 0) > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      backgroundColor: faceFilter.tintColor,
+                      opacity: faceFilter.tintAlpha,
+                      mixBlendMode:
+                        faceFilter.tintBlendMode === 'multiply'
+                          ? 'multiply'
+                          : faceFilter.tintBlendMode === 'screen'
+                            ? 'screen'
+                            : 'soft-light',
+                    }}
+                  />
+                )}
+                {faceFilter.id !== 'none' && faceFilter.contourAlpha > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.08) 28%, rgba(28,16,12,${faceFilter.contourAlpha}) 100%)`,
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div
+          className="absolute flex flex-col items-center justify-center text-center"
+          style={{
+            left: gridLeftPct,
+            width: gridWidthPct,
+            top: footerTopPct,
+            height: footerHeightPct,
+          }}
+        >
+          <div
+            className="mb-1.5 h-[1px] w-7 opacity-35"
+            style={{backgroundColor: border.subTextColor}}
+          />
+          <p
+            className="w-full truncate font-semibold leading-tight"
+            style={{
+              color: border.textColor,
+              fontFamily: titleFontStack,
+              fontSize: `${((isVertical ? 12 : 14) * fontScale).toFixed(1)}px`,
+            }}
+          >
+            {eventTitle.trim() || 'Event Photo Booth'}
+          </p>
+          {footerLines.length > 0 && (
+            <div className="mt-1 flex w-full flex-col items-center gap-0.5">
+              {footerLines.map((line, idx) => (
+                <p
+                  key={idx}
+                  className="w-full truncate font-sans font-medium leading-tight"
+                  style={{
+                    color: border.subTextColor,
+                    fontSize: `${((isVertical ? 7.5 : 9) * fontScale).toFixed(1)}px`,
+                  }}
+                >
+                  {line}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

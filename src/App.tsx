@@ -36,6 +36,7 @@ import {
   type DevicePreset,
 } from './lib/deviceIdentity.ts';
 import {auth, testFirestoreConnection} from './lib/firebase.ts';
+import {consumeGoogleRedirectResult} from './lib/googleAuth.ts';
 import {
   saveSessionAssetToFirestore,
   saveSessionToFirestore,
@@ -198,8 +199,17 @@ export default function App() {
         setAuthUser(null);
       }
     });
+    void consumeGoogleRedirectResult().then((u) => {
+      if (!u) return;
+      clearGuestEntry();
+      setGuestEntered(false);
+      const email = u.email || '';
+      if (u.emailVerified && email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+        navigate('/admin');
+      }
+    });
     return () => unsub();
-  }, []);
+  }, [navigate]);
 
   const isAdmin = Boolean(
     authUser?.emailVerified &&

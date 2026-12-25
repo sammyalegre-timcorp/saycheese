@@ -86,6 +86,7 @@ export function OutputPage({
       return {
         photoUrl: shot?.photoUrl,
         videoUrl,
+        durationMs: shot?.videoDurationMs,
       };
     });
   }, [selectedIndices, shots]);

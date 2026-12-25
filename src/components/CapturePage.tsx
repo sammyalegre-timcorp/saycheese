@@ -24,17 +24,25 @@ interface CapturePageProps {
 }
 
 type CameraState = 'requesting' | 'ready' | 'error';
-type CapturePhase = 'idle' | 'countdown' | 'flash' | 'reviewing' | 'finishing';
+type CapturePhase = 'idle' | 'countdown' | 'reviewing' | 'finishing';
+
+const FREEZE_END_MS = 1100;
+
+interface CaptureTrack extends MediaStreamTrack {
+  requestFrame?: () => void;
+}
 
 function pickSupportedVideoMimeType(): string {
   if (typeof MediaRecorder === 'undefined') {
     return '';
   }
   const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
+    'video/mp4;codecs=avc1.42001f',
+    'video/mp4;codecs=avc1',
     'video/mp4',
+    'video/webm;codecs=vp8',
+    'video/webm;codecs=vp9',
+    'video/webm',
   ];
   for (const type of candidates) {
     if (MediaRecorder.isTypeSupported(type)) {
@@ -48,6 +56,22 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function computeCropRect(srcW: number, srcH: number, targetRatio: number) {
+  let sx = 0;
+  let sy = 0;
+  let sw = srcW;
+  let sh = srcH;
+  const srcRatio = srcW / srcH;
+  if (srcRatio > targetRatio) {
+    sw = Math.round(srcH * targetRatio);
+    sx = Math.round((srcW - sw) / 2);
+  } else {
+    sh = Math.round(srcW / targetRatio);
+    sy = Math.round((srcH - sh) / 2);
+  }
+  return {sx, sy, sw, sh};
+}
+
 export function CapturePage({settings, layoutId, onComplete, onCancel}: CapturePageProps) {
   const totalShots = getCaptureShotCount(layoutId);
   const slotRatio = getSlotAspectRatio(layoutId); // width / height matching exact final strip cell
@@ -56,6 +80,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
   const streamRef = useRef<MediaStream | null>(null);
   const cancelledRef = useRef(false);
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
+  const activeRecStreamRef = useRef<MediaStream | null>(null);
 
   const [cameraState, setCameraState] = useState<CameraState>('requesting');
   const [cameraError, setCameraError] = useState<string>('');
@@ -66,7 +91,6 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
   );
   const [capturedShots, setCapturedShots] = useState<CapturedShot[]>([]);
   const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [flashKey, setFlashKey] = useState<number>(0);
   const [lastThumbUrl, setLastThumbUrl] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
@@ -76,6 +100,10 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       } catch {
         // Ignore stop errors on unmount
       }
+    }
+    if (activeRecStreamRef.current) {
+      activeRecStreamRef.current.getTracks().forEach((track) => track.stop());
+      activeRecStreamRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
@@ -146,7 +174,12 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
     };
   }, [requestCamera, stopCamera]);
 
-  const capturePhotoFromVideo = useCallback((): Promise<{blob: Blob; url: string}> => {
+  // Captures a mirrored still photo matching the exact front-camera preview & layout slot aspect ratio
+  const capturePhotoFromVideo = useCallback((): Promise<{
+    blob: Blob;
+    url: string;
+    canvas: HTMLCanvasElement;
+  }> => {
     return new Promise((resolve, reject) => {
       const video = videoRef.current;
       if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
@@ -154,22 +187,11 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         return;
       }
 
-      const srcW = video.videoWidth;
-      const srcH = video.videoHeight;
-      let sx = 0;
-      let sy = 0;
-      let sw = srcW;
-      let sh = srcH;
-
-      // Crop saved JPEG to the exact aspect ratio of the chosen layout cell so nothing is cropped in final output
-      const srcRatio = srcW / srcH;
-      if (srcRatio > slotRatio) {
-        sw = Math.round(srcH * slotRatio);
-        sx = Math.round((srcW - sw) / 2);
-      } else {
-        sh = Math.round(srcW / slotRatio);
-        sy = Math.round((srcH - sh) / 2);
-      }
+      const {sx, sy, sw, sh} = computeCropRect(
+        video.videoWidth,
+        video.videoHeight,
+        slotRatio
+      );
 
       const canvas = document.createElement('canvas');
       canvas.width = sw;
@@ -180,8 +202,12 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         return;
       }
 
-      // Draw un-flipped raw orientation so captured photo & recorded video match identically ("as it was taken")
+      // Mirror horizontally like a front camera so saved photo matches preview & video identically
+      ctx.save();
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      ctx.restore();
 
       canvas.toBlob(
         (blob) => {
@@ -189,7 +215,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
             reject(new Error('Could not encode captured photo.'));
             return;
           }
-          resolve({blob, url: URL.createObjectURL(blob)});
+          resolve({blob, url: URL.createObjectURL(blob), canvas});
         },
         'image/jpeg',
         0.92
@@ -197,22 +223,73 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
     });
   }, [slotRatio]);
 
-  const recordClipDuringCountdown = useCallback(
+  // Records the mirrored countdown motion, captures the exact photo, and freezes that photo at the end (no flash!)
+  const recordShotWithFreeze = useCallback(
     async (
-      durationSeconds: number
-    ): Promise<{videoBlob: Blob | null; videoMimeType: string; videoDurationMs: number}> => {
-      const stream = streamRef.current;
+      durationSeconds: number,
+      onPhotoCaptured: (photo: {blob: Blob; url: string}) => void
+    ): Promise<{
+      photo: {blob: Blob; url: string};
+      videoBlob: Blob | null;
+      videoMimeType: string;
+      videoDurationMs: number;
+    }> => {
+      const video = videoRef.current;
       const mimeType = pickSupportedVideoMimeType();
-      const startedAt = Date.now();
+
+      // Prepare an even-dimension recording canvas locked to exact slotRatio so motion matches final frame 1:1
+      const maxDim = 640;
+      let recW = maxDim;
+      let recH = Math.round(maxDim / slotRatio);
+      if (recH > maxDim) {
+        recH = maxDim;
+        recW = Math.round(maxDim * slotRatio);
+      }
+      recW = Math.max(2, Math.round(recW / 2) * 2);
+      recH = Math.max(2, Math.round(recH / 2) * 2);
+
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = recW;
+      recCanvas.height = recH;
+      const recCtx = recCanvas.getContext('2d', {alpha: false});
+
+      let frozenCanvas: HTMLCanvasElement | null = null;
+      const drawRecFrame = () => {
+        if (!recCtx) return;
+        if (frozenCanvas) {
+          recCtx.drawImage(frozenCanvas, 0, 0, recW, recH);
+          return;
+        }
+        if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+          const {sx, sy, sw, sh} = computeCropRect(
+            video.videoWidth,
+            video.videoHeight,
+            slotRatio
+          );
+          // Mirror horizontally to match front camera preview and final captured photo
+          recCtx.save();
+          recCtx.translate(recW, 0);
+          recCtx.scale(-1, 1);
+          recCtx.drawImage(video, sx, sy, sw, sh, 0, 0, recW, recH);
+          recCtx.restore();
+        }
+      };
+
+      drawRecFrame();
 
       let recorder: MediaRecorder | null = null;
+      let recStream: MediaStream | null = null;
+      let recTrack: CaptureTrack | undefined;
       const chunks: Blob[] = [];
 
-      if (stream && typeof MediaRecorder !== 'undefined') {
+      if (recCtx && typeof recCanvas.captureStream === 'function' && typeof MediaRecorder !== 'undefined') {
         try {
+          recStream = recCanvas.captureStream(20);
+          activeRecStreamRef.current = recStream;
+          recTrack = recStream.getVideoTracks()[0] as CaptureTrack | undefined;
           recorder = mimeType
-            ? new MediaRecorder(stream, {mimeType, videoBitsPerSecond: 1_500_000})
-            : new MediaRecorder(stream);
+            ? new MediaRecorder(recStream, {mimeType, videoBitsPerSecond: 1_200_000})
+            : new MediaRecorder(recStream);
           activeRecorderRef.current = recorder;
           recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) {
@@ -227,26 +304,64 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         }
       }
 
+      const pumpLoop = () => {
+        drawRecFrame();
+        try {
+          recTrack?.requestFrame?.();
+        } catch {
+          // requestFrame optional
+        }
+      };
+      const pumpTimer = window.setInterval(pumpLoop, 50);
+
+      const startedAt = Date.now();
       for (let sec = durationSeconds; sec >= 1; sec--) {
         if (cancelledRef.current) {
+          window.clearInterval(pumpTimer);
           if (recorder && recorder.state !== 'inactive') {
-            recorder.stop();
+            try {
+              recorder.stop();
+            } catch {
+              // Ignore
+            }
           }
+          recStream?.getTracks().forEach((t) => t.stop());
+          activeRecStreamRef.current = null;
+          activeRecorderRef.current = null;
           setIsRecording(false);
-          return {videoBlob: null, videoMimeType: mimeType || 'video/webm', videoDurationMs: 0};
+          throw new Error('__CANCELLED__');
         }
         setCountdownValue(sec);
         await sleep(1000);
       }
 
-      const elapsed = Date.now() - startedAt;
+      const motionElapsedMs = Date.now() - startedAt;
+
+      // Capture the exact actual photo (no white flash!) and freeze it onto the end of the video clip
+      const photoResult = await capturePhotoFromVideo();
+      frozenCanvas = photoResult.canvas;
+      pumpLoop();
+
+      // Transition UI right away to show the frozen captured shot while recording finishes the hold
+      onPhotoCaptured({blob: photoResult.blob, url: photoResult.url});
+
+      await sleep(FREEZE_END_MS);
+      window.clearInterval(pumpTimer);
 
       if (!recorder || recorder.state === 'inactive') {
+        recStream?.getTracks().forEach((t) => t.stop());
+        activeRecStreamRef.current = null;
+        activeRecorderRef.current = null;
         setIsRecording(false);
-        return {videoBlob: null, videoMimeType: mimeType || 'video/webm', videoDurationMs: elapsed};
+        return {
+          photo: {blob: photoResult.blob, url: photoResult.url},
+          videoBlob: null,
+          videoMimeType: mimeType || 'video/mp4',
+          videoDurationMs: motionElapsedMs,
+        };
       }
 
-      const resolvedMime = recorder.mimeType || mimeType || 'video/webm';
+      const resolvedMime = recorder.mimeType || mimeType || 'video/mp4';
       const videoBlob = await new Promise<Blob | null>((resolve) => {
         const timeout = setTimeout(() => {
           resolve(chunks.length > 0 ? new Blob(chunks, {type: resolvedMime}) : null);
@@ -256,6 +371,11 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
           resolve(chunks.length > 0 ? new Blob(chunks, {type: resolvedMime}) : null);
         };
         try {
+          recorder!.requestData();
+        } catch {
+          // Optional
+        }
+        try {
           recorder!.stop();
         } catch {
           clearTimeout(timeout);
@@ -263,16 +383,20 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         }
       });
 
+      recStream?.getTracks().forEach((t) => t.stop());
+      activeRecStreamRef.current = null;
       activeRecorderRef.current = null;
       setIsRecording(false);
 
       return {
+        photo: {blob: photoResult.blob, url: photoResult.url},
         videoBlob,
-        videoMimeType: resolvedMime.split(';')[0] || 'video/webm',
-        videoDurationMs: elapsed,
+        videoMimeType: resolvedMime.split(';')[0] || 'video/mp4',
+        // Store the countdown motion duration before the frozen tail so strip renderers never double-freeze
+        videoDurationMs: motionElapsedMs,
       };
     },
-    []
+    [capturePhotoFromVideo, slotRatio]
   );
 
   const runCaptureSequence = useCallback(async () => {
@@ -292,20 +416,21 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       setCurrentShotIndex(i);
       setPhase('countdown');
 
-      const {videoBlob, videoMimeType, videoDurationMs} =
-        await recordClipDuringCountdown(settings.countdownSeconds);
-
-      if (cancelledRef.current) {
-        return;
-      }
-
-      setPhase('flash');
-      setFlashKey((k) => k + 1);
-
-      let photoResult: {blob: Blob; url: string};
+      let result: {
+        photo: {blob: Blob; url: string};
+        videoBlob: Blob | null;
+        videoMimeType: string;
+        videoDurationMs: number;
+      };
       try {
-        photoResult = await capturePhotoFromVideo();
+        result = await recordShotWithFreeze(settings.countdownSeconds, (photo) => {
+          setLastThumbUrl(photo.url);
+          setPhase('reviewing');
+        });
       } catch (err) {
+        if (err instanceof Error && err.message === '__CANCELLED__') {
+          return;
+        }
         setCameraState('error');
         setCameraError(
           err instanceof Error ? err.message : 'Failed to capture photo from camera.'
@@ -313,24 +438,20 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
         return;
       }
 
+      if (cancelledRef.current) {
+        return;
+      }
+
       const shot: CapturedShot = {
         index: i,
-        photoBlob: photoResult.blob,
-        photoUrl: photoResult.url,
-        videoBlob,
-        videoMimeType,
-        videoDurationMs,
+        photoBlob: result.photo.blob,
+        photoUrl: result.photo.url,
+        videoBlob: result.videoBlob,
+        videoMimeType: result.videoMimeType,
+        videoDurationMs: result.videoDurationMs,
       };
       collected.push(shot);
       setCapturedShots([...collected]);
-      setLastThumbUrl(photoResult.url);
-
-      setPhase('reviewing');
-      if (i < totalShots - 1) {
-        await sleep(950);
-      } else {
-        await sleep(650);
-      }
     }
 
     if (cancelledRef.current) {
@@ -342,10 +463,9 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
     onComplete(collected);
   }, [
     cameraState,
-    capturePhotoFromVideo,
     onComplete,
     phase,
-    recordClipDuringCountdown,
+    recordShotWithFreeze,
     settings.countdownSeconds,
     stopCamera,
     totalShots,
@@ -400,12 +520,13 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
               height: `min(100cqh, calc(100cqw / ${slotRatio}))`,
             }}
           >
+            {/* Mirrored horizontally like a front-facing camera */}
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
-              className={`h-full w-full object-cover transition-opacity duration-200 ${
+              className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
                 cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
               }`}
             />
@@ -459,25 +580,18 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
             </div>
           )}
 
-          {flashKey > 0 && phase === 'flash' && (
-            <div
-              key={flashKey}
-              className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
-            />
-          )}
-
           {phase === 'reviewing' && lastThumbUrl && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 p-4 md:p-6">
               <div className="flex flex-col items-center gap-2.5">
                 <img
                   src={lastThumbUrl}
-                  alt={`Captured shot ${capturedShots.length}`}
+                  alt={`Captured shot ${currentShotIndex + 1}`}
                   className="max-h-[48dvh] rounded-lg border-4 border-white shadow-2xl"
                 />
                 <span className="text-sm font-semibold text-white">
-                  {capturedShots.length === totalShots
+                  {currentShotIndex + 1 === totalShots
                     ? `All ${totalShots} shots captured!`
-                    : `Shot ${capturedShots.length} saved · Next shot coming up`}
+                    : `Shot ${currentShotIndex + 1} saved · Next shot coming up`}
                 </span>
               </div>
             </div>
@@ -488,7 +602,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
               <div className="flex items-center gap-2 text-xs font-medium text-white/90">
                 <Video className="h-4 w-4 shrink-0" />
                 <span>
-                  {totalShots} photos{isPortrait4x5 ? ' · 4:5 portrait' : ''} · {settings.countdownSeconds}s countdown · matches final frame
+                  {totalShots} photos{isPortrait4x5 ? ' · 4:5 portrait' : ''} · {settings.countdownSeconds}s countdown · mirrored front cam
                 </span>
               </div>
               <button
