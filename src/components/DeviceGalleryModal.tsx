@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Calendar,
   Download,
   ExternalLink,
@@ -166,25 +167,27 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--theme-bg)] text-[var(--theme-ink)]">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--theme-canvas)] text-[var(--theme-ink)]">
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-3 md:px-8">
-        <div className="min-w-0">
-          <h1 className="truncate font-display text-xl font-semibold text-[var(--theme-ink)] md:text-2xl">
-            This Device Gallery
-          </h1>
-          <p className="truncate text-xs text-[var(--theme-ink-muted)]">
-            Private folder showing only photos &amp; videos taken on this device.
-          </p>
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-3 md:px-8">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3.5 py-1.5 text-sm font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold text-[var(--theme-ink)] sm:text-xl md:text-2xl">
+              This Device Gallery
+            </h1>
+            <p className="hidden truncate text-xs text-[var(--theme-ink-muted)] sm:block">
+              Private folder showing only photos &amp; videos taken on this device.
+            </p>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3.5 py-1.5 text-sm font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap shrink-0"
-        >
-          <X className="h-4 w-4" />
-          <span>Close</span>
-        </button>
       </header>
 
       {/* Filter Bar matching Admin database */}

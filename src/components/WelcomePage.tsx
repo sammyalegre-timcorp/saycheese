@@ -6,6 +6,8 @@ import {
   Loader2,
   LogOut,
   Palette,
+  Pencil,
+  Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -18,6 +20,7 @@ import {
   DEFAULT_THEME,
   FONT_SIZE_OPTIONS,
   getFontStack,
+  splitFooterLines,
   type BoothSettings,
   type BoothTheme,
   type FontSizeScale,
@@ -30,17 +33,20 @@ import {ThemeEmblem} from './ThemeBackdrop.tsx';
 interface WelcomePageProps {
   settings: BoothSettings;
   brandName: string;
+  eventTitle: string;
+  footerText: string;
   theme: BoothTheme;
   fontDisplay: ThemeFontDisplay;
   fontSizeScale: FontSizeScale;
-  authUser: {uid: string; email: string; displayName: string} | null;
+  userEmail: string;
   isAdmin?: boolean;
   isGuest: boolean;
   onStart: () => void;
   onOpenGallery: () => void;
   onOpenAdmin?: () => void;
   onSaveDevicePreset: (patch: {
-    brandName?: string;
+    eventTitle?: string;
+    footerText?: string;
     theme?: BoothTheme;
     fontDisplay?: ThemeFontDisplay;
     fontSizeScale?: FontSizeScale;
@@ -55,10 +61,12 @@ const HERO_IMAGE_PATH =
 export function WelcomePage({
   settings,
   brandName,
+  eventTitle,
+  footerText,
   theme,
   fontDisplay,
   fontSizeScale,
-  authUser,
+  userEmail,
   isAdmin = false,
   isGuest,
   onStart,
@@ -70,13 +78,19 @@ export function WelcomePage({
 }: WelcomePageProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [showCustomizer, setShowCustomizer] = useState(false);
-  const [draftBrand, setDraftBrand] = useState(brandName);
+  const [draftEventTitle, setDraftEventTitle] = useState(eventTitle);
+  const [draftFooterText, setDraftFooterText] = useState(footerText);
+  const [editingFooterInline, setEditingFooterInline] = useState(false);
+  const [inlineFooterDraft, setInlineFooterDraft] = useState(footerText);
   const [aiPrompt, setAiPrompt] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiError, setAiError] = useState('');
 
+  const footerLines = splitFooterLines(footerText);
+
   const openCustomizer = () => {
-    setDraftBrand(brandName);
+    setDraftEventTitle(eventTitle);
+    setDraftFooterText(footerText);
     setAiError('');
     setShowCustomizer(true);
   };
@@ -104,9 +118,14 @@ export function WelcomePage({
     }
   };
 
+  const handleSaveInlineFooter = () => {
+    onSaveDevicePreset({footerText: inlineFooterDraft});
+    setEditingFooterInline(false);
+  };
+
   return (
     <div className="flex min-h-[100dvh] flex-col bg-transparent text-[var(--theme-ink)] md:h-[100dvh] md:overflow-hidden">
-      {/* Compact top header showing per-device booth name & account badge */}
+      {/* Compact top header showing Admin-set booth name (read-only) & account badge */}
       <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-3 px-4 py-2.5 md:px-10 md:py-3">
         <span className="inline-flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight text-[var(--theme-ink)] md:text-2xl">
           <ThemeEmblem theme={theme} className="h-5 w-5 shrink-0 text-[var(--theme-accent)]" />
@@ -135,7 +154,7 @@ export function WelcomePage({
           <button
             type="button"
             onClick={openCustomizer}
-            title="Customize booth name, theme & font for this device"
+            title="Customize event title, footer, theme & font for this device"
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--theme-ink)] transition-colors hover:border-[var(--theme-ink)] whitespace-nowrap"
           >
             <Palette className="h-3.5 w-3.5 text-[var(--theme-accent)]" />
@@ -145,12 +164,12 @@ export function WelcomePage({
           <button
             type="button"
             onClick={onSwitchAccount}
-            title={authUser ? `Signed in as ${authUser.email}` : 'Guest mode (7-day retention)'}
+            title={userEmail ? `Signed in as ${userEmail}` : 'Guest mode (7-day retention)'}
             className="inline-flex min-h-[36px] max-w-[160px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-medium text-[var(--theme-ink-muted)] transition-colors hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
           >
-            {authUser ? (
+            {userEmail ? (
               <>
-                <span className="truncate">{authUser.email}</span>
+                <span className="truncate">{userEmail}</span>
                 <LogOut className="h-3.5 w-3.5 shrink-0" />
               </>
             ) : (
@@ -164,7 +183,7 @@ export function WelcomePage({
       </header>
 
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-between gap-3 px-4 pb-5 pt-1 md:min-h-0 md:gap-4 md:px-10 md:pb-6">
-        {/* Top compact header: Event title + hero illustration */}
+        {/* Top compact header: Event title (shown on photostrip) + hero illustration */}
         <section className="flex w-full shrink-0 flex-col items-center justify-center gap-3 text-center sm:flex-row sm:gap-4 sm:text-left">
           <div className="h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] shadow-sm sm:h-24 sm:w-36 md:h-28 md:w-40">
             {!imgFailed ? (
@@ -187,7 +206,7 @@ export function WelcomePage({
               className="text-[clamp(1.6rem,3.3vw,2.6rem)] font-semibold leading-[1.08] tracking-tight text-[var(--theme-ink)]"
               style={{textWrap: 'balance', fontFamily: getFontStack(fontDisplay)}}
             >
-              {settings.eventTitle}
+              {eventTitle}
             </h1>
             <p className="mt-1 max-w-xl text-xs leading-snug text-[var(--theme-ink-muted)] sm:text-sm md:text-[15px]">
               {settings.welcomeMessage}
@@ -236,8 +255,8 @@ export function WelcomePage({
           </ol>
         </section>
 
-        {/* Centered prominent START button */}
-        <div className="flex w-full shrink-0 flex-col items-center gap-1.5">
+        {/* Centered prominent START button + directly editable photo strip footer line */}
+        <div className="flex w-full shrink-0 flex-col items-center gap-2">
           <button
             type="button"
             onClick={onStart}
@@ -246,15 +265,73 @@ export function WelcomePage({
             <span>START</span>
             <ArrowRight className="h-5 w-5 transition-transform duration-150 group-hover:translate-x-1 md:h-6 md:w-6" />
           </button>
-          <span className="text-[11px] text-[var(--theme-ink-muted)] md:text-xs">
-            {isGuest && !authUser
-              ? 'Guest mode · Database photos removed after 7 days'
-              : 'Instant print & sendable MP4 video keepsakes'}
-          </span>
+
+          {editingFooterInline ? (
+            <div className="flex w-full max-w-md flex-col gap-1.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-2.5 shadow-sm">
+              <textarea
+                rows={2}
+                maxLength={240}
+                value={inlineFooterDraft}
+                onChange={(e) => setInlineFooterDraft(e.target.value)}
+                placeholder="Strip footer text (one per line)..."
+                aria-label="Edit photo strip footer"
+                className="w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 py-1.5 text-xs text-[var(--theme-ink)] focus:border-[var(--theme-accent)] focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInlineFooterDraft((prev) => (prev ? `${prev}\n` : ''))
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--theme-ink)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Line</span>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFooterInline(false)}
+                    className="rounded-md px-2.5 py-1 text-[11px] font-semibold text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveInlineFooter}
+                    className="rounded-md bg-[var(--theme-accent)] px-3 py-1 text-[11px] font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)]"
+                  >
+                    Save Footer
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-center gap-2 text-center text-[11px] text-[var(--theme-ink-muted)] md:text-xs">
+              <span>
+                {footerLines.length > 0
+                  ? footerLines.join(' · ')
+                  : isGuest && !userEmail
+                    ? 'Guest mode · Database photos removed after 7 days'
+                    : 'Instant print & sendable MP4 video keepsakes'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setInlineFooterDraft(footerText);
+                  setEditingFooterInline(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--theme-ink-muted)] transition-colors hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
+              >
+                <Pencil className="h-2.5 w-2.5" />
+                <span>Edit Footer</span>
+              </button>
+            </div>
+          )}
         </div>
       </main>
 
-      {/* Per-device Booth Name, Theme, Font (8 options) & Size Customizer Modal */}
+      {/* Per-device Event Title, Footer, Theme, Font (8 options) & Size Customizer Modal */}
       {showCustomizer && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-6"
@@ -270,7 +347,7 @@ export function WelcomePage({
                   Customize This Device
                 </h2>
                 <p className="text-xs text-[var(--theme-ink-muted)]">
-                  Saved only on this device — other devices keep their own booth name &amp; theme.
+                  Event Title &amp; Footer appear on your photo strip. Saved only on this device.
                 </p>
               </div>
               <button
@@ -284,30 +361,74 @@ export function WelcomePage({
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-5">
-              {/* Booth Name */}
+              {/* Event Title (Shown on Photo Strip) */}
               <div>
                 <label
-                  htmlFor="device-brand-name"
+                  htmlFor="device-event-title"
                   className="text-xs font-semibold uppercase tracking-wide text-[var(--theme-ink-muted)]"
                 >
-                  Booth Name (This Device)
+                  Event Title (Shown on Photo Strip)
                 </label>
                 <div className="mt-1.5 flex gap-2">
                   <input
-                    id="device-brand-name"
+                    id="device-event-title"
                     type="text"
-                    maxLength={48}
-                    value={draftBrand}
-                    onChange={(e) => setDraftBrand(e.target.value)}
-                    placeholder="Sammy's"
+                    maxLength={80}
+                    value={draftEventTitle}
+                    onChange={(e) => setDraftEventTitle(e.target.value)}
+                    placeholder={settings.eventTitle}
                     className="min-h-[42px] flex-1 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-accent)] focus:outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => onSaveDevicePreset({brandName: draftBrand.trim() || "Sammy's"})}
+                    onClick={() =>
+                      onSaveDevicePreset({
+                        eventTitle: draftEventTitle.trim() || settings.eventTitle,
+                      })
+                    }
                     className="min-h-[42px] rounded-lg bg-[var(--theme-accent)] px-4 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] whitespace-nowrap"
                   >
-                    Apply Name
+                    Apply Title
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer Lines (Shown on Photo Strip) */}
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="device-footer-text"
+                    className="text-xs font-semibold uppercase tracking-wide text-[var(--theme-ink-muted)]"
+                  >
+                    Strip Footer Lines (Shown on Photo Strip)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftFooterText((prev) => (prev ? `${prev}\n` : ''))
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--theme-ink)]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add Line</span>
+                  </button>
+                </div>
+                <textarea
+                  id="device-footer-text"
+                  rows={3}
+                  maxLength={240}
+                  value={draftFooterText}
+                  onChange={(e) => setDraftFooterText(e.target.value)}
+                  placeholder="Add date, hashtag, or message (one per line)"
+                  className="mt-1.5 w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 py-2 text-sm text-[var(--theme-ink)] focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+                <div className="mt-1.5 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onSaveDevicePreset({footerText: draftFooterText})}
+                    className="min-h-[36px] rounded-lg bg-[var(--theme-accent)] px-4 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] whitespace-nowrap"
+                  >
+                    Apply Footer
                   </button>
                 </div>
               </div>
@@ -455,7 +576,8 @@ export function WelcomePage({
                 type="button"
                 onClick={() => {
                   onResetDevicePreset();
-                  setDraftBrand("Sammy's");
+                  setDraftEventTitle(settings.eventTitle);
+                  setDraftFooterText(settings.layoutFooterText);
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
               >
@@ -464,7 +586,13 @@ export function WelcomePage({
               </button>
               <button
                 type="button"
-                onClick={() => setShowCustomizer(false)}
+                onClick={() => {
+                  onSaveDevicePreset({
+                    eventTitle: draftEventTitle.trim() || settings.eventTitle,
+                    footerText: draftFooterText,
+                  });
+                  setShowCustomizer(false);
+                }}
                 className="min-h-[40px] rounded-lg bg-[var(--theme-accent)] px-6 text-sm font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)]"
               >
                 Done

@@ -27,11 +27,14 @@ import {
 } from './lib/api.ts';
 import {
   clearDevicePreset,
+  clearEmailEntry,
   clearGuestEntry,
   getOrCreateDeviceId,
   loadDevicePreset,
+  loadEmailEntry,
   loadGuestEntry,
   saveDevicePreset,
+  saveEmailEntry,
   saveGuestEntry,
   type DevicePreset,
 } from './lib/deviceIdentity.ts';
@@ -127,6 +130,7 @@ export default function App() {
     displayName: string;
     emailVerified: boolean;
   } | null>(null);
+  const [emailEntry, setEmailEntry] = useState<string>(() => loadEmailEntry());
   const [guestEntered, setGuestEntered] = useState<boolean>(() => Boolean(loadGuestEntry()));
   const [showGallery, setShowGallery] = useState<boolean>(false);
   const [sessionReturnTarget, setSessionReturnTarget] = useState<SessionReturnTarget>('welcome');
@@ -166,12 +170,21 @@ export default function App() {
     result: RenderedVideoStrip | null;
   } | null>(null);
 
-  const effectiveBrandName = devicePreset?.brandName || settings.brandName || "Sammy's";
+  // Booth Name is strictly Admin-controlled (header only — never on photostrip)
+  const effectiveBrandName = settings.brandName || "Sammy's";
+  // Event Title & Footer appear on the photo strip and can be edited per device or in Admin
+  const effectiveEventTitle =
+    devicePreset?.eventTitle?.trim() || settings.eventTitle || 'Event Photo Booth';
+  const effectiveFooterText =
+    devicePreset?.footerText !== undefined
+      ? devicePreset.footerText
+      : settings.layoutFooterText || '';
   const effectiveTheme = devicePreset?.theme || settings.theme || DEFAULT_THEME;
   const effectiveFontDisplay: ThemeFontDisplay =
     devicePreset?.fontDisplay || effectiveTheme.fontDisplay || 'Fraunces';
   const effectiveFontSize: FontSizeScale = devicePreset?.fontSizeScale || 'md';
-  const effectiveIsGuest = !authUser && guestEntered;
+  const effectiveUserEmail = authUser?.email || emailEntry || '';
+  const effectiveIsGuest = !authUser && !emailEntry && guestEntered;
 
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
@@ -240,7 +253,8 @@ export default function App() {
 
   const handleSaveDevicePreset = useCallback(
     (patch: {
-      brandName?: string;
+      eventTitle?: string;
+      footerText?: string;
       theme?: BoothTheme;
       fontDisplay?: ThemeFontDisplay;
       fontSizeScale?: FontSizeScale;
@@ -258,7 +272,9 @@ export default function App() {
 
   const handleSwitchAccount = useCallback(() => {
     clearGuestEntry();
+    clearEmailEntry();
     setGuestEntered(false);
+    setEmailEntry('');
     if (auth.currentUser) {
       void signOut(auth);
     }
@@ -279,11 +295,11 @@ export default function App() {
   }, []);
 
   const seedStripDefaults = useCallback(() => {
-    setStripTitle(effectiveBrandName || settings.eventTitle);
-    setStripFooterText(settings.layoutFooterText || '');
+    setStripTitle(effectiveEventTitle);
+    setStripFooterText(effectiveFooterText);
     setStripFont(effectiveFontDisplay);
     setStripFontSize(effectiveFontSize);
-  }, [effectiveBrandName, settings.eventTitle, settings.layoutFooterText, effectiveFontDisplay, effectiveFontSize]);
+  }, [effectiveEventTitle, effectiveFooterText, effectiveFontDisplay, effectiveFontSize]);
 
   const resetToWelcome = useCallback(() => {
     cancelVideoPreRender();
@@ -395,7 +411,7 @@ export default function App() {
   useEffect(() => {
     if (step !== 'edit' || selectedIndices.length === 0) return;
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
-    const resolvedTitle = stripTitle.trim() || effectiveBrandName;
+    const resolvedTitle = stripTitle.trim() || effectiveEventTitle;
     const timer = window.setTimeout(() => {
       startVideoRenderFor(
         layoutId,
@@ -422,7 +438,7 @@ export default function App() {
     stripFooterText,
     stripFont,
     stripFontSize,
-    effectiveBrandName,
+    effectiveEventTitle,
     startVideoRenderFor,
   ]);
 
@@ -555,11 +571,11 @@ export default function App() {
     (layoutId: LayoutId, captured: CapturedShot[]) => {
       const promise = createBoothSession(layoutId, {
         deviceId,
-        eventTitle: effectiveBrandName || settings.eventTitle,
-        layoutFooterText: settings.layoutFooterText,
+        eventTitle: effectiveEventTitle,
+        layoutFooterText: effectiveFooterText,
         isGuest: effectiveIsGuest,
         ownerUid: authUser?.uid || '',
-        ownerEmail: authUser?.email || '',
+        ownerEmail: effectiveUserEmail,
       }).then((created) => {
         setSession(created);
         return created;
@@ -576,7 +592,7 @@ export default function App() {
         await uploadShotAssets(created.id, captured);
       })();
     },
-    [authUser, deviceId, effectiveBrandName, effectiveIsGuest, settings.eventTitle, settings.layoutFooterText, uploadShotAssets]
+    [authUser, deviceId, effectiveEventTitle, effectiveFooterText, effectiveIsGuest, effectiveUserEmail, uploadShotAssets]
   );
 
   const handleCaptureComplete = useCallback(
@@ -617,7 +633,7 @@ export default function App() {
 
   const handleFinishAndSave = useCallback(async () => {
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
-    const resolvedTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
+    const resolvedTitle = stripTitle.trim() || effectiveEventTitle;
     setIsExporting(true);
     setExportError('');
 
@@ -675,7 +691,7 @@ export default function App() {
           layoutFooterText: stripFooterText,
           isGuest: effectiveIsGuest,
           ownerUid: authUser?.uid || '',
-          ownerEmail: authUser?.email || '',
+          ownerEmail: effectiveUserEmail,
         });
       };
 
@@ -690,7 +706,7 @@ export default function App() {
             layoutFooterText: stripFooterText,
             isGuest: effectiveIsGuest,
             ownerUid: authUser?.uid || '',
-            ownerEmail: authUser?.email || '',
+            ownerEmail: effectiveUserEmail,
           });
           sessionPromiseRef.current = Promise.resolve(currentSession);
         }
@@ -701,7 +717,7 @@ export default function App() {
           layoutFooterText: stripFooterText,
           isGuest: effectiveIsGuest,
           ownerUid: authUser?.uid || '',
-          ownerEmail: authUser?.email || '',
+          ownerEmail: effectiveUserEmail,
         });
         sessionPromiseRef.current = Promise.resolve(currentSession);
       }
@@ -722,7 +738,7 @@ export default function App() {
           layoutFooterText: stripFooterText,
           isGuest: effectiveIsGuest,
           ownerUid: authUser?.uid || '',
-          ownerEmail: authUser?.email || '',
+          ownerEmail: effectiveUserEmail,
         });
         sessionPromiseRef.current = Promise.resolve(freshSession);
         setSession(freshSession);
@@ -792,14 +808,14 @@ export default function App() {
     authUser,
     borderColorId,
     deviceId,
-    effectiveBrandName,
+    effectiveEventTitle,
     effectiveIsGuest,
+    effectiveUserEmail,
     faceFilterId,
     filterId,
     selectedIndices,
     selectedLayout,
     settings.enabledLayouts,
-    settings.eventTitle,
     shots,
     startVideoRenderFor,
     stripFont,
@@ -812,7 +828,7 @@ export default function App() {
   const handleRetryVideoEncode = useCallback(() => {
     if (!session) return;
     const layoutId = selectedLayout || settings.enabledLayouts[0] || 'strip-4';
-    const resolvedTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
+    const resolvedTitle = stripTitle.trim() || effectiveEventTitle;
     cancelVideoPreRender();
     setVideoEncodeError('');
     setIsEncodingVideo(true);
@@ -840,14 +856,13 @@ export default function App() {
     attachRenderedVideo,
     borderColorId,
     cancelVideoPreRender,
-    effectiveBrandName,
+    effectiveEventTitle,
     faceFilterId,
     filterId,
     selectedIndices,
     selectedLayout,
     session,
     settings.enabledLayouts,
-    settings.eventTitle,
     startVideoRenderFor,
     stripFont,
     stripFontSize,
@@ -920,25 +935,23 @@ export default function App() {
     );
   }
 
-  // Entry gate: Google/Gmail Sign-In or Guest Mode (with 7-day auto-delete warning)
-  if (!authUser && !guestEntered) {
+  // Entry gate: Email identifier or Guest Mode (with 7-day auto-delete warning)
+  if (!authUser && !emailEntry && !guestEntered) {
     return (
       <>
         <UserEntryGate
           brandName={effectiveBrandName}
-          eventTitle={settings.eventTitle}
+          eventTitle={effectiveEventTitle}
           theme={effectiveTheme}
           onEnterAsGuest={() => {
             saveGuestEntry();
             setGuestEntered(true);
           }}
-          onSignedIn={(u, isAdminMatch) => {
+          onEnterWithEmail={(email) => {
             clearGuestEntry();
             setGuestEntered(false);
-            setAuthUser(u);
-            if (isAdminMatch) {
-              navigate('/admin');
-            }
+            const saved = saveEmailEntry(email);
+            setEmailEntry(saved);
           }}
         />
         <OfflineIndicator />
@@ -948,7 +961,7 @@ export default function App() {
 
   const activeLayout: LayoutId =
     selectedLayout || settings.enabledLayouts[0] || 'strip-4';
-  const resolvedStripTitle = stripTitle.trim() || effectiveBrandName || settings.eventTitle;
+  const resolvedStripTitle = stripTitle.trim() || effectiveEventTitle;
 
   const galleryOverlay = showGallery ? (
     <DeviceGalleryModal
@@ -965,10 +978,12 @@ export default function App() {
         <WelcomePage
           settings={settings}
           brandName={effectiveBrandName}
+          eventTitle={effectiveEventTitle}
+          footerText={effectiveFooterText}
           theme={effectiveTheme}
           fontDisplay={effectiveFontDisplay}
           fontSizeScale={effectiveFontSize}
-          authUser={authUser}
+          userEmail={effectiveUserEmail}
           isAdmin={isAdmin}
           isGuest={effectiveIsGuest}
           onStart={() => {
@@ -991,7 +1006,7 @@ export default function App() {
     return renderWithBackdrop(
       <LayoutSelectPage
         settings={settings}
-        stripTitle={effectiveBrandName}
+        stripTitle={effectiveEventTitle}
         stripFont={effectiveFontDisplay}
         stripFontSize={effectiveFontSize}
         selectedLayout={selectedLayout}
@@ -1022,7 +1037,8 @@ export default function App() {
     return renderWithBackdrop(
       <SelectPhotosPage
         settings={settings}
-        stripTitle={effectiveBrandName}
+        stripTitle={effectiveEventTitle}
+        stripFooterText={effectiveFooterText}
         stripFont={effectiveFontDisplay}
         stripFontSize={effectiveFontSize}
         layoutId={activeLayout}
@@ -1050,8 +1066,8 @@ export default function App() {
         stripFooterText={stripFooterText}
         stripFont={stripFont}
         stripFontSize={stripFontSize}
-        defaultTitle={effectiveBrandName || settings.eventTitle}
-        defaultFooterText={settings.layoutFooterText}
+        defaultTitle={effectiveEventTitle}
+        defaultFooterText={effectiveFooterText}
         isExporting={isExporting}
         exportError={exportError}
         onSelectFilter={setFilterId}
@@ -1098,13 +1114,19 @@ export default function App() {
       <WelcomePage
         settings={settings}
         brandName={effectiveBrandName}
+        eventTitle={effectiveEventTitle}
+        footerText={effectiveFooterText}
         theme={effectiveTheme}
         fontDisplay={effectiveFontDisplay}
         fontSizeScale={effectiveFontSize}
-        authUser={authUser}
+        userEmail={effectiveUserEmail}
         isAdmin={isAdmin}
         isGuest={effectiveIsGuest}
-        onStart={() => setStep('layout')}
+        onStart={() => {
+          void refreshSettings();
+          seedStripDefaults();
+          setStep('layout');
+        }}
         onOpenGallery={() => setShowGallery(true)}
         onOpenAdmin={() => navigate('/admin')}
         onSaveDevicePreset={handleSaveDevicePreset}

@@ -8,9 +8,11 @@ import {
 const DEVICE_ID_KEY = 'sammys-device-id-v1';
 const DEVICE_PRESET_KEY_PREFIX = 'sammys-device-preset-v1:';
 const GUEST_MODE_KEY = 'sammys-guest-entry-v1';
+const EMAIL_ENTRY_KEY = 'sammys-email-entry-v1';
 
 export interface DevicePreset {
-  brandName: string;
+  eventTitle?: string;
+  footerText?: string;
   theme: BoothTheme;
   fontDisplay: ThemeFontDisplay;
   fontSizeScale: FontSizeScale;
@@ -67,10 +69,14 @@ export function loadDevicePreset(deviceId?: string): DevicePreset | null {
       ? {...DEFAULT_THEME, ...parsed.theme}
       : {...DEFAULT_THEME};
     return {
-      brandName:
-        typeof parsed.brandName === 'string' && parsed.brandName.trim()
-          ? parsed.brandName.trim().slice(0, 48)
-          : "Sammy's",
+      eventTitle:
+        typeof parsed.eventTitle === 'string' && parsed.eventTitle.trim()
+          ? parsed.eventTitle.trim().slice(0, 80)
+          : undefined,
+      footerText:
+        typeof parsed.footerText === 'string'
+          ? parsed.footerText.slice(0, 240)
+          : undefined,
       theme,
       fontDisplay: parsed.fontDisplay || theme.fontDisplay || 'Fraunces',
       fontSizeScale: parsed.fontSizeScale || 'md',
@@ -90,8 +96,18 @@ export function saveDevicePreset(preset: Partial<DevicePreset>, deviceId?: strin
   const nextFont = preset.fontDisplay || nextTheme.fontDisplay || current?.fontDisplay || 'Fraunces';
   nextTheme.fontDisplay = nextFont;
 
+  const nextEventTitle =
+    preset.eventTitle !== undefined
+      ? preset.eventTitle.trim().slice(0, 80) || undefined
+      : current?.eventTitle;
+  const nextFooterText =
+    preset.footerText !== undefined
+      ? preset.footerText.slice(0, 240)
+      : current?.footerText;
+
   const merged: DevicePreset = {
-    brandName: (preset.brandName ?? current?.brandName ?? "Sammy's").trim().slice(0, 48) || "Sammy's",
+    ...(nextEventTitle !== undefined ? {eventTitle: nextEventTitle} : {}),
+    ...(nextFooterText !== undefined ? {footerText: nextFooterText} : {}),
     theme: nextTheme,
     fontDisplay: nextFont,
     fontSizeScale: preset.fontSizeScale || current?.fontSizeScale || 'md',
@@ -144,6 +160,37 @@ export function loadGuestEntry(): GuestEntryState | null {
 export function clearGuestEntry(): void {
   try {
     sessionStorage.removeItem(GUEST_MODE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function saveEmailEntry(email: string): string {
+  const clean = email.trim().toLowerCase().slice(0, 160);
+  try {
+    if (clean) {
+      localStorage.setItem(EMAIL_ENTRY_KEY, clean);
+    } else {
+      localStorage.removeItem(EMAIL_ENTRY_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return clean;
+}
+
+export function loadEmailEntry(): string {
+  try {
+    const raw = localStorage.getItem(EMAIL_ENTRY_KEY);
+    return raw ? raw.trim().toLowerCase().slice(0, 160) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearEmailEntry(): void {
+  try {
+    localStorage.removeItem(EMAIL_ENTRY_KEY);
   } catch {
     // Ignore storage errors
   }

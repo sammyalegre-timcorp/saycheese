@@ -51,7 +51,7 @@ export function formatGoogleAuthError(err: unknown): string {
   if (code === 'auth/unauthorized-domain') {
     const host =
       typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return `Sign-in is not authorized for "${host}" yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+    return `Admin Google Sign-In is not authorized for "${host}" yet. Add "${host}" in Firebase Console (project: bold-willow-z0z9n) → Authentication → Settings → Authorized domains.`;
   }
   if (code === 'auth/network-request-failed') {
     return 'You appear to be offline. You can still continue as Guest and your photos will save on this device.';

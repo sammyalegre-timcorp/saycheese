@@ -13,6 +13,7 @@ import {PhotoStripPreview} from './PhotoStripPreview.tsx';
 interface SelectPhotosPageProps {
   settings: BoothSettings;
   stripTitle?: string;
+  stripFooterText?: string;
   stripFont?: ThemeFontDisplay;
   stripFontSize?: FontSizeScale;
   layoutId: LayoutId;
@@ -28,6 +29,7 @@ interface SelectPhotosPageProps {
 export function SelectPhotosPage({
   settings,
   stripTitle,
+  stripFooterText,
   stripFont,
   stripFontSize,
   layoutId,
@@ -160,7 +162,7 @@ export function SelectPhotosPage({
                 borderColorId={settings.theme?.defaultBorderColor || 'white'}
                 images={previewImages}
                 eventTitle={stripTitle || settings.eventTitle}
-                footerText={settings.layoutFooterText}
+                footerText={stripFooterText ?? settings.layoutFooterText}
                 fontDisplay={stripFont}
                 fontSizeScale={stripFontSize}
                 onRemoveSlot={onRemoveSlot}

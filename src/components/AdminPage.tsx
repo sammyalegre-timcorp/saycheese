@@ -180,6 +180,7 @@ export function AdminPage({
     setSavedToast('');
     try {
       const saved = await saveAdminSettings({
+        brandName: settings.brandName.trim() || "Sammy's",
         eventTitle: settings.eventTitle,
         welcomeMessage: settings.welcomeMessage,
         layoutFooterText: settings.layoutFooterText,
@@ -429,7 +430,7 @@ export function AdminPage({
                 Admin Dashboard
               </h1>
               <p className="hidden truncate text-[11px] text-[var(--theme-ink-muted)] sm:block">
-                Booth name &amp; app theme are now customized per device on the main page.
+                Manage booth name, event defaults, layouts, and all device folders.
               </p>
             </div>
           </div>
@@ -764,13 +765,31 @@ export function AdminPage({
               <div>
                 <h2 className="font-display text-xl font-semibold">Event Defaults</h2>
                 <p className="text-xs text-[var(--theme-ink-muted)]">
-                  Default title and footer lines shown on new strips (guests can also customize text on the Edit page).
+                  Booth Name appears only in the app header. Event Title &amp; Footer appear on the photo strip and can also be edited per device on the main page.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="admin-brand-name" className="text-xs font-semibold">
+                  Booth Name (Admin Only · App Header Only)
+                </label>
+                <input
+                  id="admin-brand-name"
+                  type="text"
+                  maxLength={48}
+                  value={settings.brandName}
+                  onChange={(e) => setSettings({...settings, brandName: e.target.value})}
+                  placeholder="Sammy's"
+                  className="mt-1 min-h-[42px] w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-3 text-sm focus:border-[var(--theme-accent)] focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-[var(--theme-ink-muted)]">
+                  Never printed on photo strips. Only editable here on the Admin page.
                 </p>
               </div>
 
               <div>
                 <label htmlFor="admin-event-title" className="text-xs font-semibold">
-                  Event Title
+                  Event Title (Shown on Photo Strip)
                 </label>
                 <input
                   id="admin-event-title"
