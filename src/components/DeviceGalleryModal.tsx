@@ -18,6 +18,7 @@ import {
   listMyDeviceSessions,
   saveSessionAssetToFirestore,
 } from '../lib/firebaseSessions.ts';
+import {downloadSelectedSessions} from '../lib/batchDownload.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
@@ -69,6 +70,9 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
   const [customDate, setCustomDate] = useState('');
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [includeVideosInDownload, setIncludeVideosInDownload] = useState(false);
+  const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
   const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
 
   const loadGallery = useCallback(async () => {
@@ -108,6 +112,65 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
       return true;
     });
   }, [sessions, selectedEventTitle, searchTitle, datePreset, customDate]);
+
+  const selectedFilteredSessions = useMemo(
+    () => filteredSessions.filter((s) => selectedIds.has(s.id)),
+    [filteredSessions, selectedIds]
+  );
+
+  const allFilteredSelected =
+    filteredSessions.length > 0 &&
+    selectedFilteredSessions.length === filteredSessions.length;
+
+  const selectedHasVideos = useMemo(
+    () => selectedFilteredSessions.some((s) => Boolean(s.finalVideo?.url)),
+    [selectedFilteredSessions]
+  );
+
+  const toggleSelectSession = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const s of filteredSessions) next.delete(s.id);
+      } else {
+        for (const s of filteredSessions) next.add(s.id);
+      }
+      return next;
+    });
+  };
+
+  const handleDownloadSelected = async () => {
+    if (selectedFilteredSessions.length === 0 || isDownloadingSelected) return;
+    setIsDownloadingSelected(true);
+    setStatusMessage('');
+    try {
+      const {downloaded, skipped} = await downloadSelectedSessions(
+        selectedFilteredSessions,
+        {
+          includeVideos: includeVideosInDownload && selectedHasVideos,
+          zipPrefix: 'my-photobooth-photos',
+        }
+      );
+      if (downloaded === 0) {
+        setStatusMessage('No downloadable photos available in the selected items.');
+      } else if (skipped > 0) {
+        setStatusMessage(`Downloaded ${downloaded} file${downloaded === 1 ? '' : 's'} (${skipped} unavailable).`);
+      } else {
+        setStatusMessage(`Downloaded ${downloaded} file${downloaded === 1 ? '' : 's'}.`);
+      }
+    } finally {
+      setIsDownloadingSelected(false);
+    }
+  };
 
   const handleShowQr = async (s: BoothSession) => {
     const shareUrl = s.shareUrl || buildSessionShareUrl(s.id, s.deviceId || deviceId);
@@ -248,6 +311,67 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
           )}
         </div>
 
+        {filteredSessions.length > 0 && (
+          <div className="mx-auto mt-2.5 flex max-w-6xl flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--theme-ink)]">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  className="h-4 w-4 cursor-pointer accent-[var(--theme-accent)]"
+                />
+                <span>
+                  {allFilteredSelected
+                    ? `All selected (${filteredSessions.length})`
+                    : `Select all (${filteredSessions.length})`}
+                </span>
+              </label>
+              {selectedFilteredSessions.length > 0 && (
+                <span className="text-xs text-[var(--theme-ink-muted)]">
+                  {selectedFilteredSessions.length} selected
+                </span>
+              )}
+              {selectedHasVideos && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--theme-ink-muted)]">
+                  <input
+                    type="checkbox"
+                    checked={includeVideosInDownload}
+                    onChange={(e) => setIncludeVideosInDownload(e.target.checked)}
+                    className="h-3.5 w-3.5 cursor-pointer accent-[var(--theme-accent)]"
+                  />
+                  <span>Include videos</span>
+                </label>
+              )}
+            </div>
+
+            {selectedFilteredSessions.length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="inline-flex min-h-[32px] items-center rounded-lg border border-[var(--theme-hairline)] px-2.5 text-xs font-semibold text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSelected()}
+                  disabled={isDownloadingSelected}
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-3 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] disabled:opacity-60"
+                >
+                  {isDownloadingSelected ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>Download Selected ({selectedFilteredSessions.length})</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {statusMessage && (
           <p className="mx-auto mt-2 max-w-6xl text-xs font-medium text-[var(--theme-accent)]">
             {statusMessage}
@@ -287,11 +411,27 @@ export function DeviceGalleryModal({onClose, onOpenSession}: DeviceGalleryModalP
                   minute: '2-digit',
                 });
 
+                const isSelected = selectedIds.has(s.id);
                 return (
                   <article
                     key={s.id}
-                    className="flex flex-col overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] shadow-sm"
+                    className={`relative flex flex-col overflow-hidden rounded-xl border bg-[var(--theme-surface)] shadow-sm transition-colors ${
+                      isSelected
+                        ? 'border-[var(--theme-accent)] ring-2 ring-[var(--theme-accent)]/40'
+                        : 'border-[var(--theme-hairline)]'
+                    }`}
                   >
+                    <label
+                      aria-label={`Select ${s.eventTitle}`}
+                      className="absolute left-2.5 top-2.5 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 shadow-sm backdrop-blur-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectSession(s.id)}
+                        className="h-4 w-4 cursor-pointer accent-[var(--theme-accent)]"
+                      />
+                    </label>
                     {/* Actual photo strip preview */}
                     <button
                       type="button"
