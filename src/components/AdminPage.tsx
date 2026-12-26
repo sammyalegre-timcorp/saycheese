@@ -38,6 +38,7 @@ import {
   deleteFirestoreSession,
   invalidatePreviewThumbCache,
   listAllDevicesAndSessionsForAdmin,
+  loadSessionFromFirestore,
   recoverFirestoreSession,
   saveSessionAssetToFirestore,
   softDeleteFirestoreSession,
@@ -66,10 +67,14 @@ interface AdminPageProps {
 
 type AdminTab = 'event' | 'controls' | 'instructions' | 'sessions';
 type DateFilterPreset = 'all' | 'today' | 'week' | 'custom';
-type StatusFilter = 'active' | 'saved' | 'guest' | 'deleted' | 'webm' | 'all';
+type StatusFilter = 'active' | 'saved' | 'guest' | 'deleted' | 'webm' | 'missing-video' | 'all';
+
+function hasSavedVideo(s: BoothSession): boolean {
+  return Boolean(s.finalVideo?.url || (s.finalVideo?.chunkCount && s.finalVideo.chunkCount > 0));
+}
 
 function isWebmVideo(s: BoothSession): boolean {
-  if (!s.finalVideo?.url) return false;
+  if (!hasSavedVideo(s) || !s.finalVideo) return false;
   const mime = (s.finalVideo.mimeType || '').toLowerCase();
   const fname = (s.finalVideo.filename || '').toLowerCase();
   return mime.includes('webm') || fname.endsWith('.webm');
@@ -317,10 +322,19 @@ export function AdminPage({
   };
 
   const convertSessionToMp4 = async (s: BoothSession): Promise<boolean> => {
-    if (!s.finalVideo?.url) return false;
+    if (!hasSavedVideo(s)) return false;
     setConvertingId(s.id);
     try {
-      const mp4 = await transcodeVideoUrlToMp4(s.finalVideo.url);
+      let sourceUrl = s.finalVideo?.url || '';
+      if (!sourceUrl && s.finalVideo?.chunkCount) {
+        const hydrated = await loadSessionFromFirestore(
+          s.id,
+          s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined
+        );
+        sourceUrl = hydrated?.finalVideo?.url || '';
+      }
+      if (!sourceUrl) return false;
+      const mp4 = await transcodeVideoUrlToMp4(sourceUrl);
       const blobUrl = URL.createObjectURL(mp4.blob);
       const isLegacy = !s.deviceId || s.deviceId === 'legacy';
       await saveLocalMedia({
@@ -447,6 +461,7 @@ export function AdminPage({
       if (statusFilter === 'guest' && (deletedOrExpired || !s.isGuest)) return false;
       if (statusFilter === 'deleted' && !deletedOrExpired) return false;
       if (statusFilter === 'webm' && !isWebmVideo(s)) return false;
+      if (statusFilter === 'missing-video' && hasSavedVideo(s)) return false;
       return true;
     });
   }, [sessions, selectedDevice, eventTitleFilter, searchQuery, datePreset, customDate, statusFilter]);
@@ -918,6 +933,7 @@ export function AdminPage({
                 <option value="guest" className="bg-white text-neutral-900">Guests (7-day)</option>
                 <option value="deleted" className="bg-white text-neutral-900">Deleted / Expired (Recover)</option>
                 <option value="webm" className="bg-white text-neutral-900">Needs MP4 Fix</option>
+                <option value="missing-video" className="bg-white text-neutral-900">Missing Video</option>
                 <option value="all" className="bg-white text-neutral-900">All Statuses</option>
               </select>
 
@@ -1015,17 +1031,24 @@ export function AdminPage({
                               {devLabel} · {devId === 'legacy' ? 'legacy' : devId.slice(0, 10)}
                             </p>
                           </div>
-                          <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              deleted
-                                ? 'bg-red-500/15 text-red-700'
-                                : s.isGuest
-                                  ? 'bg-amber-500/15 text-amber-800'
-                                  : 'bg-emerald-500/15 text-emerald-700'
-                            }`}
-                          >
-                            {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
-                          </span>
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                deleted
+                                  ? 'bg-red-500/15 text-red-700'
+                                  : s.isGuest
+                                    ? 'bg-amber-500/15 text-amber-800'
+                                    : 'bg-emerald-500/15 text-emerald-700'
+                              }`}
+                            >
+                              {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
+                            </span>
+                            {!hasSavedVideo(s) && !deleted && (
+                              <span className="shrink-0 rounded-full bg-neutral-500/15 px-2 py-0.5 text-[10px] font-semibold text-neutral-600">
+                                No video
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {s.ownerEmail && (
@@ -1206,6 +1229,11 @@ export function AdminPage({
                             >
                               {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
                             </span>
+                            {!hasSavedVideo(s) && !deleted && (
+                              <span className="shrink-0 rounded-full bg-neutral-500/15 px-2 py-0.5 text-[10px] font-semibold text-neutral-600">
+                                No video
+                              </span>
+                            )}
                           </div>
                           {s.ownerEmail && (
                             <p className="truncate text-[11px] text-[var(--theme-ink-muted)]">

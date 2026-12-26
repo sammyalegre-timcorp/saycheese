@@ -161,6 +161,67 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SessionAsset": {
+      "title": "SessionAsset",
+      "description": "Metadata and optional inline data URL for a photo or video asset belonging to a session. Large videos are stored losslessly in child chunks.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["final", "final-video", "photo", "video"]
+        },
+        "index": {
+          "type": "number"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "video/webm", "video/mp4", "video/quicktime"]
+        },
+        "size": {
+          "type": "number"
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 960000
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["kind", "index", "filename", "mimeType", "size", "dataUrl", "updatedAt"]
+    },
+    "SessionAssetChunk": {
+      "title": "SessionAssetChunk",
+      "description": "Lossless base64 slice of a full-quality video asset stored under an asset's chunks subcollection.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 900000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["index", "data", "updatedAt"]
     }
   },
   "firestore": {
@@ -172,9 +233,25 @@
       "schema": {"$ref": "#/entities/BoothSessionRecord"},
       "description": "Photo booth sessions scoped to a device folder with Gmail ownership and 7-day guest retention metadata."
     },
+    "/devices/{deviceId}/sessions/{sessionId}/assets/{assetId}": {
+      "schema": {"$ref": "#/entities/SessionAsset"},
+      "description": "Session media metadata and inline data (or pointer to chunked full-quality video data)."
+    },
+    "/devices/{deviceId}/sessions/{sessionId}/assets/{assetId}/chunks/{chunkId}": {
+      "schema": {"$ref": "#/entities/SessionAssetChunk"},
+      "description": "Ordered lossless base64 chunks holding full-quality videos without compression."
+    },
     "/sessions/{sessionId}": {
       "schema": {"$ref": "#/entities/BoothSessionRecord"},
       "description": "Legacy session collection retained for existing QR links, MP4 conversion, and admin recovery."
+    },
+    "/sessions/{sessionId}/assets/{assetId}": {
+      "schema": {"$ref": "#/entities/SessionAsset"},
+      "description": "Legacy session media metadata and inline data."
+    },
+    "/sessions/{sessionId}/assets/{assetId}/chunks/{chunkId}": {
+      "schema": {"$ref": "#/entities/SessionAssetChunk"},
+      "description": "Ordered lossless base64 chunks for legacy session videos."
     }
   }
 }

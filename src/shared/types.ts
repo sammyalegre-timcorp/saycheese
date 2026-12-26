@@ -263,6 +263,7 @@ export interface SessionMediaFile {
   durationMs?: number;
   url?: string;
   downloadUrl?: string;
+  chunkCount?: number;
 }
 
 export interface BoothSession {
@@ -300,6 +301,7 @@ export interface BoothSession {
     durationMs?: number;
     url?: string;
     downloadUrl?: string;
+    chunkCount?: number;
   } | null;
   photos: SessionMediaFile[];
   videos: SessionMediaFile[];

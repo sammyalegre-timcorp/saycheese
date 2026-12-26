@@ -9,11 +9,12 @@ import {
   Loader2,
   Printer,
   QrCode,
+  RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {fetchBoothSession} from '../lib/api.ts';
-import {saveSessionAssetToFirestore} from '../lib/firebaseSessions.ts';
+import {recoverSessionVideo, saveSessionAssetToFirestore} from '../lib/firebaseSessions.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
@@ -50,12 +51,60 @@ export function SessionDownloadPage({
   const [error, setError] = useState('');
   const [convertingMp4, setConvertingMp4] = useState(false);
   const [convertNotice, setConvertNotice] = useState('');
+  const [recoveringVideo, setRecoveringVideo] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState('');
+  const mountedRef = useRef(true);
+  const recoveringRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runVideoRecovery = useCallback(
+    async (target: BoothSession, silentIfNone = false) => {
+      if (recoveringRef.current) return;
+      recoveringRef.current = true;
+      setRecoveringVideo(true);
+      if (!silentIfNone) setRecoveryNotice('');
+      try {
+        const res = await recoverSessionVideo(target);
+        if (!mountedRef.current) return;
+        if (res.recovered) {
+          setSession((prev) =>
+            prev && prev.id === target.id
+              ? {...prev, finalVideo: res.recovered}
+              : prev
+          );
+          setRecoveryNotice(res.message);
+        } else if (!silentIfNone) {
+          setRecoveryNotice(res.message);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (!silentIfNone) {
+          setRecoveryNotice(
+            err instanceof Error
+              ? err.message
+              : 'Could not check local storage for this video.'
+          );
+        }
+      } finally {
+        recoveringRef.current = false;
+        if (mountedRef.current) setRecoveringVideo(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
     setConvertNotice('');
+    setRecoveryNotice('');
 
     fetchBoothSession(sessionId, hintDeviceId)
       .then(async (data) => {
@@ -64,6 +113,9 @@ export function SessionDownloadPage({
         const shareUrl = data.shareUrl || buildSessionShareUrl(data.id, data.deviceId || hintDeviceId);
         const qr = data.qrDataUrl || (await generateQrDataUrl(shareUrl));
         if (active) setQrDataUrl(qr);
+        if (active && !data.finalVideo?.url) {
+          void runVideoRecovery(data, true);
+        }
       })
       .catch((err) => {
         if (active) {
@@ -81,7 +133,7 @@ export function SessionDownloadPage({
     return () => {
       active = false;
     };
-  }, [sessionId, hintDeviceId]);
+  }, [sessionId, hintDeviceId, runVideoRecovery]);
 
   const isWebm = Boolean(
     session?.finalVideo?.url &&
@@ -358,8 +410,22 @@ export function SessionDownloadPage({
                     className="max-h-[420px] w-auto max-w-full rounded shadow-lg"
                   />
                 ) : (
-                  <div className="text-center text-sm text-[var(--theme-ink-muted)]">
-                    <p>No moving video clip was saved for this session.</p>
+                  <div className="max-w-xs space-y-2 text-center text-sm text-[var(--theme-ink-muted)]">
+                    {recoveringVideo ? (
+                      <>
+                        <Loader2 className="mx-auto h-6 w-6 animate-spin text-[var(--theme-accent)]" />
+                        <p>Checking this device for saved video or clips...</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-medium text-[var(--theme-ink)]">
+                          No moving video clip was saved in the cloud for this session.
+                        </p>
+                        <p className="text-xs leading-relaxed">
+                          Open this page on the booth device that took the photos to check local storage and recover it.
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -392,6 +458,18 @@ export function SessionDownloadPage({
                   </p>
                 )}
 
+                {recoveryNotice && (
+                  <p
+                    className={`text-center text-xs font-medium ${
+                      session.finalVideo?.url
+                        ? 'text-emerald-700'
+                        : 'text-[var(--theme-ink-muted)]'
+                    }`}
+                  >
+                    {recoveryNotice}
+                  </p>
+                )}
+
                 {session.finalVideo?.url ? (
                   <a
                     href={session.finalVideo.downloadUrl || session.finalVideo.url}
@@ -404,10 +482,21 @@ export function SessionDownloadPage({
                 ) : (
                   <button
                     type="button"
-                    disabled
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-ink-muted)] opacity-60"
+                    onClick={() => void runVideoRecovery(session, false)}
+                    disabled={recoveringVideo}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--theme-accent)]/60 bg-[var(--theme-surface)] px-5 py-2.5 text-sm font-semibold text-[var(--theme-accent)] transition-colors hover:bg-[var(--theme-accent)] hover:text-[var(--theme-accent-text)] disabled:opacity-60"
                   >
-                    <span>Video Unavailable</span>
+                    {recoveringVideo ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Checking This Device...</span>
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcw className="h-4 w-4" />
+                        <span>Recover Video from This Device</span>
+                      </>
+                    )}
                   </button>
                 )}
               </div>

@@ -219,19 +219,27 @@ function attemptEncode(params: {
 
     const videoTrack = stream.getVideoTracks()[0] as CaptureTrack | undefined;
     const chunks: Blob[] = [];
+    // Preserve crisp high quality with no artificial file-size cap
+    const targetBitrate = 2_500_000;
 
     let recorder: MediaRecorder;
     try {
       recorder = candidate.useExplicitMime
         ? new MediaRecorder(stream, {
             mimeType: candidate.mimeType,
-            videoBitsPerSecond: 750_000,
+            videoBitsPerSecond: targetBitrate,
           })
-        : new MediaRecorder(stream);
+        : new MediaRecorder(stream, {
+            videoBitsPerSecond: targetBitrate,
+          });
     } catch {
-      for (const track of stream.getTracks()) track.stop();
-      reject(new Error('MediaRecorder initialization failed for codec.'));
-      return;
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch {
+        for (const track of stream.getTracks()) track.stop();
+        reject(new Error('MediaRecorder initialization failed for codec.'));
+        return;
+      }
     }
 
     const resolvedMime =
@@ -452,12 +460,11 @@ async function encodeWithWebCodecsMp4(params: {
     return null;
   }
 
-  const fps = 20;
+  const fps = 24;
   const frameIntervalMs = 1000 / fps;
   const frameDurationUs = Math.round(frameIntervalMs * 1000);
-  const totalDurationSec = Math.max(1, (clipDurationMs + freezeShotMs) / 1000);
-  // Dynamically target ~560 KB max so even longer countdown strips stay crisp & fit under Firestore's ~700 KB limit
-  const targetBitrate = Math.min(900_000, Math.max(380_000, Math.floor((560_000 * 8) / totalDurationSec)));
+  // Crisp full-quality H.264 bitrate (stored losslessly in Firestore chunks with no compression downgrade)
+  const targetBitrate = 2_500_000;
   const config = await pickSupportedAvcConfig(width, height, fps, targetBitrate);
   if (!config) {
     return null;
@@ -586,8 +593,8 @@ export async function renderVideoStrip(
   const needsFilter = combinedFilter !== 'none';
   const hasFaceRetouch = Boolean(options.faceFilterId && options.faceFilterId !== 'none');
 
-  // Balanced resolution: crisp for phone/social sharing, super fast to encode & small for Firestore
-  const scale = layout.cols === 1 ? 0.44 : layout.id === 'grid-6' ? 0.34 : 0.36;
+  // High resolution matching H.264 Level 4.0 cleanly with no quality downgrade
+  const scale = layout.cols === 1 ? 0.62 : layout.id === 'grid-6' ? 0.54 : 0.62;
   const width = Math.round((layout.canvasWidth * scale) / 2) * 2;
   const height = Math.round((layout.canvasHeight * scale) / 2) * 2;
 
@@ -937,7 +944,7 @@ export async function renderVideoStrip(
  */
 export async function transcodeVideoBlobToMp4(
   sourceBlob: Blob,
-  options?: {signal?: AbortSignal; maxDimension?: number}
+  options?: {signal?: AbortSignal; maxDimension?: number; bitrate?: number; fps?: number}
 ): Promise<RenderedVideoStrip> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
     throw new Error('MP4 conversion requires a modern browser with WebCodecs support (Chrome, Edge, Safari 16.4+).');
@@ -953,7 +960,7 @@ export async function transcodeVideoBlobToMp4(
 
   const {video, objectUrl} = loaded;
   video.loop = false;
-  const maxDim = options?.maxDimension || 720;
+  const maxDim = options?.maxDimension || 1280;
   const srcW = video.videoWidth || 480;
   const srcH = video.videoHeight || 640;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
@@ -970,14 +977,15 @@ export async function transcodeVideoBlobToMp4(
     throw new Error('Could not initialize canvas for MP4 conversion.');
   }
 
-  const fps = 18;
+  const fps = options?.fps || 24;
   const frameIntervalSec = 1 / fps;
   const frameDurationUs = Math.round(frameIntervalSec * 1_000_000);
   const rawDurationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 2.8;
-  const durationSec = Math.min(8, Math.max(0.5, rawDurationSec));
+  const durationSec = Math.min(12, Math.max(0.5, rawDurationSec));
   const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const resolvedBitrate = options?.bitrate || 2_500_000;
 
-  const config = await pickSupportedAvcConfig(width, height, fps, 850_000);
+  const config = await pickSupportedAvcConfig(width, height, fps, resolvedBitrate);
   if (!config) {
     URL.revokeObjectURL(objectUrl);
     throw new Error('H.264 MP4 encoding is not supported on this device.');
@@ -1072,7 +1080,7 @@ export async function transcodeVideoBlobToMp4(
 
 export async function transcodeVideoUrlToMp4(
   videoUrl: string,
-  options?: {signal?: AbortSignal; maxDimension?: number}
+  options?: {signal?: AbortSignal; maxDimension?: number; bitrate?: number; fps?: number}
 ): Promise<RenderedVideoStrip> {
   const res = await fetch(videoUrl);
   if (!res.ok) {

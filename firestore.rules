@@ -230,6 +230,24 @@ service cloud.firestore {
         && data.lastSeenAt is timestamp;
     }
 
+    function isValidChunkId(chunkId) {
+      return chunkId is string
+        && chunkId.matches('^chunk-([0-9]|[1-9][0-9])$');
+    }
+
+    function isValidAssetChunk(data) {
+      let requiredKeys = ['index', 'data', 'updatedAt'];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(requiredKeys)
+        && data.index is int
+        && data.index >= 0
+        && data.index <= 99
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 900000
+        && data.updatedAt is timestamp;
+    }
+
     function isValidAsset(data) {
       let allowedKeys = [
         'kind',
@@ -238,6 +256,7 @@ service cloud.firestore {
         'mimeType',
         'size',
         'dataUrl',
+        'chunkCount',
         'durationMs',
         'updatedAt'
       ];
@@ -250,6 +269,18 @@ service cloud.firestore {
         'dataUrl',
         'updatedAt'
       ];
+      let hasChunkedPayload =
+        'chunkCount' in data
+        && data.chunkCount is int
+        && data.chunkCount >= 1
+        && data.chunkCount <= 100
+        && data.dataUrl is string
+        && data.dataUrl == '';
+      let hasInlinePayload =
+        data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 960000
+        && data.dataUrl.matches('^data:(image|video)/[a-zA-Z0-9.+\\-]+;base64,.*');
       return data.keys().hasAll(requiredKeys)
         && data.keys().hasOnly(allowedKeys)
         && data.kind in ['final', 'final-video', 'photo', 'video']
@@ -269,11 +300,9 @@ service cloud.firestore {
         ]
         && data.size is int
         && data.size >= 0
-        && data.size <= 1048576
-        && data.dataUrl is string
-        && data.dataUrl.size() >= 20
-        && data.dataUrl.size() <= 960000
-        && data.dataUrl.matches('^data:(image|video)/[a-zA-Z0-9.+\\-]+;base64,.*')
+        && data.size <= 52428800
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100))
+        && (hasChunkedPayload || hasInlinePayload)
         && (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 60000))
         && data.updatedAt is timestamp;
     }
@@ -418,6 +447,19 @@ service cloud.firestore {
             && incoming().updatedAt == request.time;
           allow delete: if isAdmin()
             || (request.auth != null && get(/databases/$(database)/documents/devices/$(deviceId)/sessions/$(sessionId)).data.ownerUid == request.auth.uid);
+
+          match /chunks/{chunkId} {
+            allow get: if isValidId(deviceId) && isValidId(sessionId) && isValidAssetId(assetId) && isValidChunkId(chunkId);
+            allow list: if isValidId(deviceId) && isValidId(sessionId) && isValidAssetId(assetId) && request.query.limit != null && request.query.limit <= 100;
+            allow create, update: if isValidId(deviceId)
+              && isValidId(sessionId)
+              && isValidAssetId(assetId)
+              && isValidChunkId(chunkId)
+              && isValidAssetChunk(incoming())
+              && incoming().updatedAt == request.time;
+            allow delete: if isAdmin()
+              || (request.auth != null && get(/databases/$(database)/documents/devices/$(deviceId)/sessions/$(sessionId)).data.ownerUid == request.auth.uid);
+          }
         }
       }
     }
@@ -446,6 +488,17 @@ service cloud.firestore {
           && isValidAsset(incoming())
           && incoming().updatedAt == request.time;
         allow delete: if isAdmin();
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(sessionId) && isValidAssetId(assetId) && isValidChunkId(chunkId);
+          allow list: if isValidId(sessionId) && isValidAssetId(assetId) && request.query.limit != null && request.query.limit <= 100;
+          allow create, update: if isValidId(sessionId)
+            && isValidAssetId(assetId)
+            && isValidChunkId(chunkId)
+            && isValidAssetChunk(incoming())
+            && incoming().updatedAt == request.time;
+          allow delete: if isAdmin();
+        }
       }
     }
   }

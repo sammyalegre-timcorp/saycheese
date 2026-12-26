@@ -45,6 +45,7 @@ import {
   saveSessionToFirestore,
   syncPendingLocalSessionsToFirestore,
 } from './lib/firebaseSessions.ts';
+import {saveLocalMedia} from './lib/localMediaStore.ts';
 import {renderFinalStrip} from './lib/stripRenderer.ts';
 import {
   renderVideoStrip,
@@ -525,7 +526,17 @@ export default function App() {
       });
 
       void (async () => {
-        const [uploadRes] = await Promise.all([
+        // Persist locally FIRST so even offline sessions or quick tab closes keep the video recoverable
+        await saveLocalMedia({
+          sessionId: targetSessionId,
+          deviceId,
+          kind: 'final-video',
+          filename,
+          blob: rendered.blob,
+          durationMs: rendered.durationMs,
+        });
+
+        const [uploadRes, firestoreOk] = await Promise.all([
           uploadSessionMedia({
             sessionId: targetSessionId,
             deviceId,
@@ -543,8 +554,15 @@ export default function App() {
             durationMs: rendered.durationMs,
           }).catch((err) => {
             console.warn('Could not save moving strip video to Firestore:', err);
+            return false;
           }),
         ]);
+
+        if (!firestoreOk) {
+          console.warn(
+            `Moving strip video (${Math.round(rendered.blob.size / 1024)} KB) kept locally in IndexedDB and will retry syncing when possible.`
+          );
+        }
 
         if (uploadRes) {
           setSession((prev) => {

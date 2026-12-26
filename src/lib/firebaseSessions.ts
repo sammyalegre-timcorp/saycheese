@@ -30,14 +30,19 @@ import {auth, db, handleFirestoreError, OperationType} from './firebase.ts';
 import {
   getLocalSessionMedia,
   listLocalDeviceSessions,
+  saveLocalMedia,
   saveLocalSessionMeta,
 } from './localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from './qr.ts';
+import {renderVideoStrip} from './videoStripRenderer.ts';
 
 const DEVICES_COLLECTION = 'devices';
 const LEGACY_SESSIONS_COLLECTION = 'sessions';
 const SETTINGS_DOC_PATH = 'booth';
 const MAX_ASSET_DATA_URL_LEN = 940_000;
+const BASE64_CHUNK_LEN = 700_000;
+const MAX_CHUNKS_PER_ASSET = 100;
+const MAX_ASSET_SIZE_BYTES = 52_428_800; // 50 MB raw binary cap (matches Firestore rules)
 
 export interface FirestoreSessionDoc {
   id: string;
@@ -84,7 +89,59 @@ interface FirestoreAssetDoc {
   mimeType: string;
   size: number;
   dataUrl: string;
+  chunkCount?: number;
   durationMs?: number;
+}
+
+interface FirestoreAssetChunkDoc {
+  index: number;
+  data: string;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], {type: mimeType});
+}
+
+async function loadChunkedAssetBlobUrl(
+  assetDocRef: ReturnType<typeof doc>,
+  chunkCount: number,
+  mimeType: string
+): Promise<string | null> {
+  if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > MAX_CHUNKS_PER_ASSET) {
+    return null;
+  }
+  try {
+    const chunksCol = collection(assetDocRef, 'chunks');
+    const snap = await getDocs(query(chunksCol, limit(MAX_CHUNKS_PER_ASSET)));
+    if (snap.empty) return null;
+    const chunksByIndex = new Map<number, string>();
+    for (const d of snap.docs) {
+      const data = d.data() as FirestoreAssetChunkDoc;
+      if (typeof data?.index === 'number' && typeof data?.data === 'string' && data.data.length > 0) {
+        chunksByIndex.set(data.index, data.data);
+      }
+    }
+    const ordered: string[] = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const part = chunksByIndex.get(i);
+      if (!part) {
+        console.warn(`Missing video chunk ${i} of ${chunkCount} at ${assetDocRef.path}`);
+        return null;
+      }
+      ordered.push(part);
+    }
+    const blob = base64ToBlob(ordered.join(''), mimeType || 'video/mp4');
+    return blob.size > 0 ? URL.createObjectURL(blob) : null;
+  } catch (err) {
+    console.warn(`Could not load chunked asset at ${assetDocRef.path}:`, err);
+    return null;
+  }
 }
 
 function clampString(val: unknown, maxLen: number, fallback = ''): string {
@@ -280,6 +337,7 @@ export async function saveSessionAssetToFirestore(params: {
   let mimeType = (params.blob.type || '').split(';')[0].trim().toLowerCase();
   let approxSize = params.blob.size;
   let filename = params.filename;
+  let base64Chunks: string[] | null = null;
 
   if (params.kind === 'final') {
     const compressed = await compressImageBlobToDataUrl(params.blob, 1100, 0.82);
@@ -296,20 +354,31 @@ export async function saveSessionAssetToFirestore(params: {
     approxSize = compressed.size;
     filename = `photo-${idx}.jpg`;
   } else {
-    if (params.blob.size > 700_000) {
-      return false;
-    }
+    // Store video at 100% original quality with ZERO compression.
+    // If larger than a single Firestore document, split losslessly into chunks.
     if (!['video/webm', 'video/mp4', 'video/quicktime'].includes(mimeType)) {
       mimeType = filename.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
     }
-    dataUrl = await blobToDataUrl(params.blob);
-    if (dataUrl.length > MAX_ASSET_DATA_URL_LEN) {
-      return false;
-    }
-    const commaIdx = dataUrl.indexOf(',');
-    if (commaIdx > 0) {
-      const base64Part = dataUrl.slice(commaIdx + 1);
-      dataUrl = `data:${mimeType};base64,${base64Part}`;
+    const fullDataUrl = await blobToDataUrl(params.blob);
+    const commaIdx = fullDataUrl.indexOf(',');
+    const base64Part = commaIdx > 0 ? fullDataUrl.slice(commaIdx + 1) : fullDataUrl;
+    const normalizedDataUrl = `data:${mimeType};base64,${base64Part}`;
+
+    if (normalizedDataUrl.length <= MAX_ASSET_DATA_URL_LEN) {
+      dataUrl = normalizedDataUrl;
+    } else {
+      const chunks: string[] = [];
+      for (let offset = 0; offset < base64Part.length; offset += BASE64_CHUNK_LEN) {
+        chunks.push(base64Part.slice(offset, offset + BASE64_CHUNK_LEN));
+      }
+      if (chunks.length > MAX_CHUNKS_PER_ASSET) {
+        console.warn(
+          `Video asset ${assetId} (${Math.round(params.blob.size / (1024 * 1024))} MB) exceeds the ${MAX_CHUNKS_PER_ASSET}-chunk storage cap.`
+        );
+        return false;
+      }
+      base64Chunks = chunks;
+      dataUrl = '';
     }
   }
 
@@ -322,10 +391,14 @@ export async function saveSessionAssetToFirestore(params: {
     index: idx,
     filename: filename.slice(0, 80),
     mimeType,
-    size: Math.min(1_048_576, Math.max(0, Math.round(approxSize))),
+    size: Math.min(MAX_ASSET_SIZE_BYTES, Math.max(0, Math.round(approxSize))),
     dataUrl,
     updatedAt: serverTimestamp(),
   };
+
+  if (base64Chunks) {
+    payload.chunkCount = base64Chunks.length;
+  }
 
   if (
     (params.kind === 'video' || params.kind === 'final-video') &&
@@ -338,6 +411,24 @@ export async function saveSessionAssetToFirestore(params: {
   }
 
   try {
+    // Write chunks FIRST so readers never observe an asset doc before all chunks are committed
+    if (base64Chunks && base64Chunks.length > 0) {
+      const chunksCol = collection(targetRef, 'chunks');
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < base64Chunks.length; i += BATCH_SIZE) {
+        const batch = base64Chunks.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map((chunkData, offset) => {
+            const chunkIdx = i + offset;
+            return setDoc(doc(chunksCol, `chunk-${chunkIdx}`), {
+              index: chunkIdx,
+              data: chunkData,
+              updatedAt: serverTimestamp(),
+            });
+          })
+        );
+      }
+    }
     await setDoc(targetRef, payload);
     return true;
   } catch (error) {
@@ -506,14 +597,26 @@ async function hydrateSessionAssets(
     const assetsSnap = await getDocs(assetsQuery);
     for (const d of assetsSnap.docs) {
       const asset = d.data() as FirestoreAssetDoc;
-      if (!asset?.dataUrl) continue;
+      if (!asset) continue;
+      let resolvedUrl = asset.dataUrl || '';
+      const isChunked = typeof asset.chunkCount === 'number' && asset.chunkCount > 0;
+      if (!resolvedUrl && isChunked) {
+        const reassembled = await loadChunkedAssetBlobUrl(
+          d.ref,
+          asset.chunkCount!,
+          asset.mimeType || 'video/mp4'
+        );
+        if (reassembled) resolvedUrl = reassembled;
+      }
+      if (!resolvedUrl) continue;
+
       if (asset.kind === 'final') {
         base.finalPhoto = {
           filename: asset.filename || 'final.jpg',
           mimeType: asset.mimeType || 'image/jpeg',
           size: asset.size || 0,
-          url: asset.dataUrl,
-          downloadUrl: asset.dataUrl,
+          url: resolvedUrl,
+          downloadUrl: resolvedUrl,
         };
       } else if (asset.kind === 'final-video') {
         base.finalVideo = {
@@ -521,8 +624,9 @@ async function hydrateSessionAssets(
           mimeType: asset.mimeType || 'video/mp4',
           size: asset.size || 0,
           durationMs: asset.durationMs,
-          url: asset.dataUrl,
-          downloadUrl: asset.dataUrl,
+          url: resolvedUrl,
+          downloadUrl: resolvedUrl,
+          ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
         };
       } else if (asset.kind === 'photo') {
         photosByIndex.set(asset.index, {
@@ -530,8 +634,8 @@ async function hydrateSessionAssets(
           filename: asset.filename || `photo-${asset.index}.jpg`,
           mimeType: asset.mimeType || 'image/jpeg',
           size: asset.size || 0,
-          url: asset.dataUrl,
-          downloadUrl: asset.dataUrl,
+          url: resolvedUrl,
+          downloadUrl: resolvedUrl,
         });
       } else if (asset.kind === 'video') {
         videosByIndex.set(asset.index, {
@@ -540,8 +644,9 @@ async function hydrateSessionAssets(
           mimeType: asset.mimeType || 'video/webm',
           size: asset.size || 0,
           durationMs: asset.durationMs,
-          url: asset.dataUrl,
-          downloadUrl: asset.dataUrl,
+          url: resolvedUrl,
+          downloadUrl: resolvedUrl,
+          ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
         });
       }
     }
@@ -690,6 +795,7 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
     let finalVideo = s.finalVideo;
     if (vidSnap.exists()) {
       const vAsset = vidSnap.data() as FirestoreAssetDoc;
+      const isChunked = typeof vAsset?.chunkCount === 'number' && vAsset.chunkCount > 0;
       if (vAsset?.dataUrl) {
         finalVideo = {
           filename: vAsset.filename || (vAsset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
@@ -698,6 +804,17 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
           durationMs: vAsset.durationMs,
           url: vAsset.dataUrl,
           downloadUrl: vAsset.dataUrl,
+        };
+      } else if (isChunked) {
+        // Record metadata without eagerly downloading multi-MB chunks for list/grid thumbnails
+        finalVideo = {
+          filename: vAsset.filename || (vAsset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
+          mimeType: vAsset.mimeType || 'video/mp4',
+          size: vAsset.size || 0,
+          durationMs: vAsset.durationMs,
+          url: '',
+          downloadUrl: '',
+          chunkCount: vAsset.chunkCount,
         };
       }
     }
@@ -876,7 +993,7 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
       try {
         const snap = await getDoc(docRef);
         if (snap.exists()) {
-          // Ensure final asset exists remotely if we have it locally
+          // Ensure BOTH final photo AND final-video assets exist remotely if stored locally
           const localMedia = await getLocalSessionMedia(meta.id);
           const localFinal = localMedia.find((m) => m.kind === 'final');
           if (localFinal) {
@@ -890,6 +1007,34 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
                 filename: localFinal.filename || 'final.jpg',
                 blob: localFinal.blob,
               });
+            }
+          }
+
+          const finalVidRef = doc(
+            db,
+            DEVICES_COLLECTION,
+            myDeviceId,
+            'sessions',
+            meta.id,
+            'assets',
+            'final-video'
+          );
+          const finalVidSnap = await getDoc(finalVidRef).catch(() => null);
+          if (finalVidSnap && !finalVidSnap.exists()) {
+            const localFinalVid = localMedia.find((m) => m.kind === 'final-video');
+            if (localFinalVid) {
+              const ok = await saveSessionAssetToFirestore({
+                sessionId: meta.id,
+                deviceId: myDeviceId,
+                kind: 'final-video',
+                filename: localFinalVid.filename || 'final-video.mp4',
+                blob: localFinalVid.blob,
+                durationMs: localFinalVid.durationMs,
+              });
+              if (ok) {
+                invalidatePreviewThumbCache(meta.id, myDeviceId);
+                uploaded++;
+              }
             }
           }
           continue;
@@ -1157,7 +1302,17 @@ export async function deleteFirestoreSession(
       query(getSessionAssetsCollectionRef(sessionId, deviceId), limit(30))
     ).catch(() => null);
     if (assetsSnap) {
-      await Promise.allSettled(assetsSnap.docs.map((d) => deleteDoc(d.ref)));
+      await Promise.allSettled(
+        assetsSnap.docs.map(async (d) => {
+          const chunksSnap = await getDocs(
+            query(collection(d.ref, 'chunks'), limit(MAX_CHUNKS_PER_ASSET))
+          ).catch(() => null);
+          if (chunksSnap && !chunksSnap.empty) {
+            await Promise.allSettled(chunksSnap.docs.map((c) => deleteDoc(c.ref)));
+          }
+          await deleteDoc(d.ref);
+        })
+      );
     }
     await deleteDoc(ref);
   } catch (error) {
@@ -1194,4 +1349,175 @@ export async function saveSettingsToFirestore(settings: BoothSettings): Promise<
   } catch (error) {
     console.warn('Could not sync settings to Firestore:', error);
   }
+}
+
+export interface VideoRecoveryResult {
+  recovered: NonNullable<BoothSession['finalVideo']> | null;
+  source: 'local-final' | 'rebuilt-clips' | 'none';
+  message: string;
+}
+
+/**
+ * Attempts to recover a missing moving video strip by:
+ * 1) Finding a locally stored `final-video` in IndexedDB on this device and uploading it (compressed if needed) to Firestore.
+ * 2) Rebuilding the moving strip from raw countdown clips (`video-0..8`) if stored locally or in Firestore, then saving it.
+ */
+export async function recoverSessionVideo(session: BoothSession): Promise<VideoRecoveryResult> {
+  const isLegacy = !session.deviceId || session.deviceId === 'legacy';
+  const devId = isLegacy ? undefined : session.deviceId;
+  const localMedia = await getLocalSessionMedia(session.id);
+
+  // 1. Check if this device still has the rendered final-video in IndexedDB
+  const localFinalVid = localMedia.find((m) => m.kind === 'final-video' && m.blob.size > 0);
+  if (localFinalVid) {
+    const workingBlob = localFinalVid.blob;
+    const workingMime = (localFinalVid.mimeType || workingBlob.type || 'video/mp4').split(';')[0];
+    const workingName = localFinalVid.filename || (workingMime.includes('mp4') ? 'final-video.mp4' : 'final-video.webm');
+    const workingDur = localFinalVid.durationMs;
+
+    const synced = await saveSessionAssetToFirestore({
+      sessionId: session.id,
+      deviceId: devId,
+      isLegacy,
+      kind: 'final-video',
+      filename: workingName,
+      blob: workingBlob,
+      durationMs: workingDur,
+    });
+    invalidatePreviewThumbCache(session.id, session.deviceId);
+    const localUrl = URL.createObjectURL(workingBlob);
+    return {
+      recovered: {
+        filename: workingName,
+        mimeType: workingMime,
+        size: workingBlob.size,
+        durationMs: workingDur,
+        url: localUrl,
+        downloadUrl: localUrl,
+      },
+      source: 'local-final',
+      message: synced
+        ? 'Recovered full-quality video from this device and synced it to the cloud!'
+        : 'Recovered video from this device (could not sync to cloud right now).',
+    };
+  }
+
+  // 2. Otherwise check if raw countdown clips (local IndexedDB or Firestore) still exist and rebuild the strip
+  const localClipByIndex = new Map<number, {blob: Blob; durationMs?: number}>();
+  const localPhotoUrlByIndex = new Map<number, string>();
+  const createdUrls: string[] = [];
+
+  for (const rec of localMedia) {
+    if (rec.kind === 'video' && rec.blob.size > 0) {
+      localClipByIndex.set(rec.index, {blob: rec.blob, durationMs: rec.durationMs});
+    } else if (rec.kind === 'photo' && rec.blob.size > 0) {
+      const u = URL.createObjectURL(rec.blob);
+      createdUrls.push(u);
+      localPhotoUrlByIndex.set(rec.index, u);
+    }
+  }
+
+  // Also check any remote video URLs attached to session.videos
+  if (localClipByIndex.size === 0 && session.videos?.length > 0) {
+    for (const v of session.videos) {
+      if (!v.url) continue;
+      try {
+        const res = await fetch(v.url);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          localClipByIndex.set(v.index, {blob, durationMs: v.durationMs});
+        }
+      } catch {
+        // Skip unreachable clips
+      }
+    }
+  }
+
+  if (localClipByIndex.size > 0) {
+    const indices =
+      session.selectedIndices.length > 0
+        ? session.selectedIndices
+        : Array.from(localClipByIndex.keys()).sort((a, b) => a - b);
+
+    const slots = indices.map((idx) => {
+      const clip = localClipByIndex.get(idx);
+      const remotePhoto = session.photos.find((p) => p.index === idx)?.url;
+      return {
+        photoUrl: localPhotoUrlByIndex.get(idx) || remotePhoto,
+        videoBlob: clip?.blob || null,
+        durationMs: clip?.durationMs,
+      };
+    });
+
+    try {
+      const rebuilt = await renderVideoStrip({
+        layoutId: session.layoutId,
+        filterId: session.filterId,
+        faceFilterId: session.faceFilterId || 'none',
+        borderColorId: session.borderColorId,
+        slots,
+        eventTitle: session.eventTitle || 'Event Photo Booth',
+        footerText: session.layoutFooterText || '',
+        fontDisplay: session.stripFont,
+        fontSizeScale: session.stripFontSize,
+        fontBold: session.stripBold,
+        fontItalic: session.stripItalic,
+        fontUnderline: session.stripUnderline,
+      });
+
+      const filename = `final-video.${rebuilt.extension}`;
+      await saveLocalMedia({
+        sessionId: session.id,
+        deviceId: devId,
+        kind: 'final-video',
+        filename,
+        blob: rebuilt.blob,
+        durationMs: rebuilt.durationMs,
+      });
+      const synced = await saveSessionAssetToFirestore({
+        sessionId: session.id,
+        deviceId: devId,
+        isLegacy,
+        kind: 'final-video',
+        filename,
+        blob: rebuilt.blob,
+        durationMs: rebuilt.durationMs,
+      });
+      invalidatePreviewThumbCache(session.id, session.deviceId);
+      const url = URL.createObjectURL(rebuilt.blob);
+      return {
+        recovered: {
+          filename,
+          mimeType: rebuilt.mimeType,
+          size: rebuilt.blob.size,
+          durationMs: rebuilt.durationMs,
+          url,
+          downloadUrl: url,
+        },
+        source: 'rebuilt-clips',
+        message: synced
+          ? 'Rebuilt moving video strip from saved clips and synced it to the cloud!'
+          : 'Rebuilt moving video strip from saved clips on this device.',
+      };
+    } catch (err) {
+      return {
+        recovered: null,
+        source: 'none',
+        message:
+          err instanceof Error
+            ? `Found clips, but could not rebuild video: ${err.message}`
+            : 'Found clips, but could not rebuild video in this browser.',
+      };
+    } finally {
+      for (const u of createdUrls) URL.revokeObjectURL(u);
+    }
+  }
+
+  return {
+    recovered: null,
+    source: 'none',
+    message:
+      'No saved video or raw clips were found on this device or in the cloud for this session. If it was taken on another device, open this link there to check its local storage.',
+  };
 }
