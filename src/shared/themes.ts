@@ -93,7 +93,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#3E5945',
     accentText: '#FFFFFF',
     darkroomBg: '#101612',
-    fontDisplay: 'Fraunces',
+    fontDisplay: 'Great Vibes',
     defaultBorderColor: 'green',
   },
   {
@@ -112,7 +112,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#CC2875',
     accentText: '#FFFFFF',
     darkroomBg: '#090612',
-    fontDisplay: 'Bricolage Grotesque',
+    fontDisplay: 'Bebas Neue',
     defaultBorderColor: 'purple',
   },
   {
@@ -131,7 +131,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#A82A57',
     accentText: '#FFFFFF',
     darkroomBg: '#180B11',
-    fontDisplay: 'Playfair Display',
+    fontDisplay: 'Pacifico',
     defaultBorderColor: 'pink',
   },
   {
@@ -150,7 +150,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#164A85',
     accentText: '#FFFFFF',
     darkroomBg: '#0A131C',
-    fontDisplay: 'Outfit',
+    fontDisplay: 'Fredoka',
     defaultBorderColor: 'blue',
   },
   {
@@ -169,7 +169,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#963A1A',
     accentText: '#FFFFFF',
     darkroomBg: '#140E0B',
-    fontDisplay: 'Fraunces',
+    fontDisplay: 'Archivo Black',
     defaultBorderColor: 'brown',
   },
   {
@@ -188,7 +188,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#2B2B2B',
     accentText: '#FFFFFF',
     darkroomBg: '#080808',
-    fontDisplay: 'DM Sans',
+    fontDisplay: 'Space Mono',
     defaultBorderColor: 'black',
   },
   {
@@ -207,7 +207,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#CF540C',
     accentText: '#FFFFFF',
     darkroomBg: '#0A070E',
-    fontDisplay: 'Bricolage Grotesque',
+    fontDisplay: 'Archivo Black',
     defaultBorderColor: 'black',
   },
   {
@@ -226,7 +226,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#532A8A',
     accentText: '#FFFFFF',
     darkroomBg: '#120C1C',
-    fontDisplay: 'Outfit',
+    fontDisplay: 'Great Vibes',
     defaultBorderColor: 'purple',
   },
   {
@@ -264,7 +264,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#11573A',
     accentText: '#FFFFFF',
     darkroomBg: '#09140F',
-    fontDisplay: 'Outfit',
+    fontDisplay: 'Bebas Neue',
     defaultBorderColor: 'green',
   },
   {
@@ -283,7 +283,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#496337',
     accentText: '#FFFFFF',
     darkroomBg: '#11140E',
-    fontDisplay: 'Fraunces',
+    fontDisplay: 'Space Mono',
     defaultBorderColor: 'green',
   },
   {
@@ -302,7 +302,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#BA4269',
     accentText: '#FFFFFF',
     darkroomBg: '#1A0D12',
-    fontDisplay: 'Playfair Display',
+    fontDisplay: 'Pacifico',
     defaultBorderColor: 'pink',
   },
   {
@@ -321,7 +321,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#B84027',
     accentText: '#FFFFFF',
     darkroomBg: '#170C09',
-    fontDisplay: 'Bricolage Grotesque',
+    fontDisplay: 'Pacifico',
     defaultBorderColor: 'red',
   },
   {
@@ -340,7 +340,7 @@ export const READY_MADE_THEMES: BoothTheme[] = [
     accentHover: '#1D568C',
     accentText: '#FFFFFF',
     darkroomBg: '#0A131E',
-    fontDisplay: 'Cormorant Garamond',
+    fontDisplay: 'Playfair Display',
     defaultBorderColor: 'blue',
   },
 ];

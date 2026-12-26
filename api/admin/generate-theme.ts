@@ -14,13 +14,19 @@ type BorderColorId =
   | 'gray';
 
 type ThemeFontDisplay =
-  | 'Fraunces'
+  | 'Archivo Black'
+  | 'Pacifico'
+  | 'Great Vibes'
   | 'Playfair Display'
+  | 'Fredoka'
+  | 'Silkscreen'
+  | 'Space Mono'
+  | 'Bebas Neue'
+  | 'Fraunces'
+  | 'Cormorant Garamond'
   | 'Outfit'
   | 'Bricolage Grotesque'
-  | 'DM Sans'
-  | 'Fredoka'
-  | 'Silkscreen';
+  | 'DM Sans';
 
 interface ServerlessReq {
   method?: string;
@@ -37,13 +43,19 @@ interface ServerlessRes {
 
 const VALID_HEX = /^#[0-9a-fA-F]{6}$/;
 const VALID_FONT_SET = new Set<string>([
-  'Fraunces',
   'Playfair Display',
+  'Archivo Black',
+  'Pacifico',
+  'Great Vibes',
+  'Fredoka',
+  'Bebas Neue',
+  'Space Mono',
+  'Silkscreen',
+  'Fraunces',
+  'Cormorant Garamond',
   'Outfit',
   'Bricolage Grotesque',
   'DM Sans',
-  'Fredoka',
-  'Silkscreen',
 ]);
 const VALID_BORDER_SET = new Set<string>([
   'black',
@@ -93,7 +105,7 @@ const FALLBACK_THEME = {
   accentHover: '#B82035',
   accentText: '#FFFFFF',
   darkroomBg: '#0B0B0C',
-  fontDisplay: 'Fraunces' as ThemeFontDisplay,
+  fontDisplay: 'Playfair Display' as ThemeFontDisplay,
   defaultBorderColor: 'white' as BorderColorId,
 };
 
@@ -202,7 +214,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         'inkMuted on canvas/surface must be readable (>= 4.5:1), and accentText on accent buttons must have strong contrast (>= 4.5:1). ' +
         'Supports both light and dark themes (if the user asks for midnight, neon, noir, cyberpunk, gala night, etc., use a rich dark canvas with crisp light ink). ' +
         'All colors must be 6-digit hex codes like #1A2B3C. ' +
-        'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans, Fredoka, Silkscreen. ' +
+        'fontDisplay must be one of: Playfair Display, Archivo Black, Pacifico, Great Vibes, Fredoka, Bebas Neue, Space Mono, Silkscreen. ' +
         'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray. ' +
         `style picks the app-wide icon and animation motif and must be one of: ${ALLOWED_THEME_STYLES.join(', ')}.`,
       input: `Create a photo booth app theme for this event: "${prompt}"`,
@@ -231,7 +243,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             darkroomBg: {type: 'string', description: 'Very dark background hex color for the camera capture screen.'},
             fontDisplay: {
               type: 'string',
-              enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen'],
+              enum: ['Playfair Display', 'Archivo Black', 'Pacifico', 'Great Vibes', 'Fredoka', 'Bebas Neue', 'Space Mono', 'Silkscreen'],
             },
             defaultBorderColor: {
               type: 'string',

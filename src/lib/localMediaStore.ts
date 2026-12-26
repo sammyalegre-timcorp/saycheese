@@ -34,6 +34,9 @@ export interface StoredSessionMeta {
   borderColorId: string;
   stripFont?: string;
   stripFontSize?: string;
+  stripBold?: boolean;
+  stripItalic?: boolean;
+  stripUnderline?: boolean;
   selectedIndices: number[];
   shareUrl?: string;
   savedAt: number;

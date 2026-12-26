@@ -461,7 +461,7 @@ async function startServer() {
           'inkMuted on canvas/surface must be readable (>= 4.5:1), and accentText on accent buttons must have strong contrast (>= 4.5:1). ' +
           'Supports both light and dark themes (if the user asks for midnight, neon, noir, cyberpunk, gala night, etc., use a rich dark canvas with crisp light ink). ' +
           'All colors must be 6-digit hex codes like #1A2B3C. ' +
-          'fontDisplay must be one of: Fraunces, Playfair Display, Outfit, Bricolage Grotesque, DM Sans, Fredoka, Silkscreen. ' +
+          'fontDisplay must be one of: Playfair Display, Archivo Black, Pacifico, Great Vibes, Fredoka, Bebas Neue, Space Mono, Silkscreen. ' +
           'defaultBorderColor must be one of: black, white, pink, red, blue, purple, yellow, green, brown, gray. ' +
           `style picks the app-wide icon and animation motif and must be one of: ${ALLOWED_THEME_STYLES.join(', ')}.`,
         input: `Create a photo booth app theme for this event: "${prompt}"`,
@@ -490,7 +490,7 @@ async function startServer() {
               darkroomBg: {type: 'string', description: 'Very dark background hex color for the camera capture screen.'},
               fontDisplay: {
                 type: 'string',
-                enum: ['Fraunces', 'Playfair Display', 'Outfit', 'Bricolage Grotesque', 'DM Sans', 'Fredoka', 'Silkscreen'],
+                enum: ['Playfair Display', 'Archivo Black', 'Pacifico', 'Great Vibes', 'Fredoka', 'Bebas Neue', 'Space Mono', 'Silkscreen'],
               },
               defaultBorderColor: {
                 type: 'string',

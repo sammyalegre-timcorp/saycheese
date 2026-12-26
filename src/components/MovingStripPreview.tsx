@@ -32,6 +32,9 @@ interface MovingStripPreviewProps {
   footerText: string;
   fontDisplay?: ThemeFontDisplay | string;
   fontSizeScale?: FontSizeScale;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
   className?: string;
 }
 
@@ -48,6 +51,9 @@ export function MovingStripPreview({
   footerText,
   fontDisplay,
   fontSizeScale = 'md',
+  fontBold = false,
+  fontItalic = false,
+  fontUnderline = false,
   className = '',
 }: MovingStripPreviewProps) {
   const layout = getLayoutById(layoutId);
@@ -99,7 +105,6 @@ export function MovingStripPreview({
     };
   }, [slots]);
 
-  const isVertical = layout.cols === 1;
   const ratioWH = layout.canvasWidth / layout.canvasHeight;
   const ratioHW = layout.canvasHeight / layout.canvasWidth;
   const gridWidth = layout.canvasWidth - metrics.padX * 2;
@@ -113,6 +118,8 @@ export function MovingStripPreview({
   const footerHeightPct = `${(metrics.footerHeight / layout.canvasHeight) * 100}%`;
   const colGapPct = `${(metrics.gap / gridWidth) * 100}%`;
   const rowGapPct = `${(metrics.gap / gridHeight) * 100}%`;
+  const titleCqw = ((metrics.titleFontSize / gridWidth) * 100 * fontScale).toFixed(2);
+  const subCqw = ((metrics.subtitleFontSize / gridWidth) * 100 * fontScale).toFixed(2);
 
   const outlineShadow =
     border.id === 'white' ? '0 0 0 1px #E2DFD7, ' : '';
@@ -191,12 +198,23 @@ export function MovingStripPreview({
                     }}
                   />
                 )}
+                {faceFilter.id === 'rosy' && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background:
+                        'radial-gradient(circle at 34% 54%, rgba(255,78,136,0.48) 0%, transparent 32%), radial-gradient(circle at 66% 54%, rgba(255,78,136,0.48) 0%, transparent 32%)',
+                      mixBlendMode: 'soft-light',
+                    }}
+                  />
+                )}
                 {faceFilter.id !== 'none' && faceFilter.contourAlpha > 0 && (
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-0"
                     style={{
-                      background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.08) 28%, rgba(28,16,12,${faceFilter.contourAlpha}) 100%)`,
+                      background: `radial-gradient(ellipse at 50% 45%, rgba(255,248,240,0.16) 24%, rgba(24,12,8,${faceFilter.contourAlpha}) 100%)`,
                     }}
                   />
                 )}
@@ -206,37 +224,57 @@ export function MovingStripPreview({
         </div>
 
         <div
-          className="absolute flex flex-col items-center justify-center text-center"
+          className="absolute flex flex-col items-center justify-center overflow-hidden px-1 text-center"
           style={{
             left: gridLeftPct,
             width: gridWidthPct,
             top: footerTopPct,
             height: footerHeightPct,
+            containerType: 'size',
           }}
         >
           <div
-            className="mb-1.5 h-[1px] w-7 opacity-35"
-            style={{backgroundColor: border.subTextColor}}
+            className="shrink-0 opacity-35"
+            style={{
+              backgroundColor: border.subTextColor,
+              height: '1px',
+              width: '18%',
+              marginBottom: 'min(4cqw, 8cqh)',
+            }}
           />
           <p
-            className="w-full truncate font-semibold leading-tight"
+            className="w-full break-words leading-[1.12]"
             style={{
               color: border.textColor,
               fontFamily: titleFontStack,
-              fontSize: `${((isVertical ? 12 : 14) * fontScale).toFixed(1)}px`,
+              fontWeight: fontBold ? 700 : 400,
+              fontStyle: fontItalic ? 'italic' : 'normal',
+              textDecoration: fontUnderline ? 'underline' : 'none',
+              textUnderlineOffset: '0.14em',
+              fontSize: `min(${titleCqw}cqw, ${footerLines.length > 0 ? '26cqh' : '38cqh'})`,
             }}
           >
             {eventTitle.trim() || 'Event Photo Booth'}
           </p>
           {footerLines.length > 0 && (
-            <div className="mt-1 flex w-full flex-col items-center gap-0.5">
+            <div
+              className="flex w-full flex-col items-center"
+              style={{
+                marginTop: 'min(2.2cqw, 5cqh)',
+                gap: 'min(0.8cqw, 2cqh)',
+              }}
+            >
               {footerLines.map((line, idx) => (
                 <p
                   key={idx}
-                  className="w-full truncate font-sans font-medium leading-tight"
+                  className="w-full break-words font-sans leading-[1.22]"
                   style={{
                     color: border.subTextColor,
-                    fontSize: `${((isVertical ? 7.5 : 9) * fontScale).toFixed(1)}px`,
+                    fontWeight: fontBold ? 700 : 500,
+                    fontStyle: fontItalic ? 'italic' : 'normal',
+                    textDecoration: fontUnderline ? 'underline' : 'none',
+                    textUnderlineOffset: '0.16em',
+                    fontSize: `min(${subCqw}cqw, ${Math.max(8, Math.floor(42 / footerLines.length))}cqh)`,
                   }}
                 >
                   {line}

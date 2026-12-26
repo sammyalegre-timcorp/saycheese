@@ -80,6 +80,9 @@ export interface RenderStripOptions {
   footerText: string;
   fontDisplay?: ThemeFontDisplay | string;
   fontSizeScale?: FontSizeScale;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
 }
 
 export async function renderFinalStrip(
@@ -186,27 +189,54 @@ export async function renderFinalStrip(
   ctx.stroke();
   ctx.globalAlpha = 1;
 
+  const drawStyledText = (
+    text: string,
+    x: number,
+    y: number,
+    maxWidth: number,
+    fontPx: number,
+    underline: boolean,
+    color: string
+  ) => {
+    ctx.fillText(text, x, y, maxWidth);
+    if (!underline) return;
+    const measured = Math.min(ctx.measureText(text).width, maxWidth);
+    const thickness = Math.max(2, Math.round(fontPx * 0.07));
+    const lineY = Math.round(y + fontPx * 0.42);
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x - measured / 2), lineY, Math.round(measured), thickness);
+  };
+
   // Event Title
   const fontStack = getFontStack(options.fontDisplay);
+  const titleStyle = options.fontItalic ? 'italic ' : '';
+  const titleWeight = options.fontBold ? '700' : '400';
+  const subStyle = options.fontItalic ? 'italic ' : '';
+  const subWeight = options.fontBold ? '700' : '500';
+  const underline = Boolean(options.fontUnderline);
+
   ctx.fillStyle = border.textColor;
-  ctx.font = `600 ${titlePx}px ${fontStack}`;
+  ctx.font = `${titleStyle}${titleWeight} ${titlePx}px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const maxTextWidth = canvas.width - padX * 2;
   const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
-  ctx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
+  drawStyledText(trimmedTitle, centerX, titleY, maxTextWidth, titlePx, underline, border.textColor);
 
   // Footer lines
   if (footerLines.length > 0) {
     ctx.fillStyle = border.subTextColor;
-    ctx.font = `500 ${subPx}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.font = `${subStyle}${subWeight} ${subPx}px "Plus Jakarta Sans", system-ui, sans-serif`;
     const subStartOffset = Math.max(metrics.subtitleGapY, Math.round(titlePx * 0.92));
     footerLines.forEach((line, idx) => {
-      ctx.fillText(
+      drawStyledText(
         line,
         centerX,
         titleY + subStartOffset + idx * lineStepY,
-        maxTextWidth
+        maxTextWidth,
+        subPx,
+        underline,
+        border.subTextColor
       );
     });
   }

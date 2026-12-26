@@ -2,12 +2,14 @@ export type LayoutId = 'strip-3' | 'strip-4' | 'grid-4' | 'grid-6';
 
 export type FilterId =
   | 'original'
-  | 'bw'
   | 'vibrant'
+  | 'bw'
+  | 'noir'
   | 'sepia'
   | 'vintage'
   | 'warm'
-  | 'cool';
+  | 'cool'
+  | 'pastel';
 
 export type BorderColorId =
   | 'black'
@@ -46,45 +48,61 @@ export const ADMIN_EMAIL = 'ashatmnaenliocalegre@gmail.com';
 export const GUEST_RETENTION_DAYS = 7;
 
 export type ThemeFontDisplay =
-  | 'Fraunces'
+  | 'Archivo Black'
+  | 'Pacifico'
+  | 'Great Vibes'
   | 'Playfair Display'
+  | 'Fredoka'
+  | 'Silkscreen'
+  | 'Space Mono'
+  | 'Bebas Neue'
+  // Legacy fonts kept for backwards compatibility with previously saved themes/sessions
+  | 'Fraunces'
   | 'Cormorant Garamond'
   | 'Outfit'
   | 'Bricolage Grotesque'
-  | 'DM Sans'
-  | 'Fredoka'
-  | 'Silkscreen';
+  | 'DM Sans';
 
 export const ALLOWED_DISPLAY_FONTS: ThemeFontDisplay[] = [
-  'Fraunces',
   'Playfair Display',
-  'Cormorant Garamond',
-  'Outfit',
-  'Bricolage Grotesque',
-  'DM Sans',
+  'Archivo Black',
+  'Pacifico',
+  'Great Vibes',
   'Fredoka',
+  'Bebas Neue',
+  'Space Mono',
   'Silkscreen',
 ];
 
 export function getFontStack(font?: ThemeFontDisplay | string): string {
   switch (font) {
+    case 'Archivo Black':
+      return '"Archivo Black", Impact, sans-serif';
+    case 'Pacifico':
+      return '"Pacifico", cursive';
+    case 'Great Vibes':
+      return '"Great Vibes", cursive';
     case 'Playfair Display':
       return '"Playfair Display", Georgia, serif';
-    case 'Cormorant Garamond':
-      return '"Cormorant Garamond", Georgia, serif';
-    case 'Outfit':
-      return '"Outfit", system-ui, sans-serif';
-    case 'Bricolage Grotesque':
-      return '"Bricolage Grotesque", system-ui, sans-serif';
-    case 'DM Sans':
-      return '"DM Sans", system-ui, sans-serif';
     case 'Fredoka':
       return '"Fredoka", system-ui, sans-serif';
     case 'Silkscreen':
       return '"Silkscreen", ui-monospace, monospace';
+    case 'Space Mono':
+      return '"Space Mono", ui-monospace, monospace';
+    case 'Bebas Neue':
+      return '"Bebas Neue", Impact, sans-serif';
+    // Legacy aliases mapped to the closest crisp loaded font
     case 'Fraunces':
+    case 'Cormorant Garamond':
+      return '"Playfair Display", Georgia, serif';
+    case 'Bricolage Grotesque':
+      return '"Archivo Black", Impact, sans-serif';
+    case 'Outfit':
+    case 'DM Sans':
+      return '"Fredoka", system-ui, sans-serif';
     default:
-      return '"Fraunces", Georgia, serif';
+      return '"Playfair Display", Georgia, serif';
   }
 }
 
@@ -186,7 +204,7 @@ export const DEFAULT_THEME: BoothTheme = {
   accentHover: '#B82035',
   accentText: '#FFFFFF',
   darkroomBg: '#0B0B0C',
-  fontDisplay: 'Fraunces',
+  fontDisplay: 'Playfair Display',
   defaultBorderColor: 'white',
 };
 
@@ -265,6 +283,9 @@ export interface BoothSession {
   layoutFooterText: string;
   stripFont?: ThemeFontDisplay;
   stripFontSize?: FontSizeScale;
+  stripBold?: boolean;
+  stripItalic?: boolean;
+  stripUnderline?: boolean;
   finalPhoto: {
     filename: string;
     mimeType: string;
@@ -417,40 +438,52 @@ export const FILTERS: FilterDefinition[] = [
     description: 'Natural, untouched capture',
   },
   {
+    id: 'vibrant',
+    name: 'Colored',
+    cssFilter: 'saturate(2.05) contrast(1.18) brightness(1.06)',
+    description: 'Punchy, vivid color boost',
+  },
+  {
     id: 'bw',
     name: 'Black & White',
-    cssFilter: 'grayscale(100%) contrast(1.12) brightness(1.02)',
+    cssFilter: 'grayscale(100%) contrast(1.15) brightness(1.03)',
     description: 'Crisp classic monochrome',
   },
   {
-    id: 'vibrant',
-    name: 'Colored',
-    cssFilter: 'saturate(1.42) contrast(1.08) brightness(1.03)',
-    description: 'Rich, vibrant color pop',
+    id: 'noir',
+    name: 'Noir Film',
+    cssFilter: 'grayscale(100%) contrast(1.58) brightness(0.9)',
+    description: 'Dramatic high-contrast darkroom',
   },
   {
     id: 'sepia',
     name: 'Sepia',
-    cssFilter: 'sepia(88%) contrast(1.05) brightness(0.98)',
+    cssFilter: 'sepia(92%) contrast(1.08) brightness(0.97)',
     description: 'Warm archival bronze tone',
   },
   {
     id: 'vintage',
     name: 'Vintage',
-    cssFilter: 'sepia(32%) contrast(0.92) brightness(1.06) saturate(0.82)',
+    cssFilter: 'sepia(42%) contrast(0.88) brightness(1.08) saturate(0.76)',
     description: 'Soft faded film print',
   },
   {
     id: 'warm',
-    name: 'Warm',
-    cssFilter: 'sepia(22%) saturate(1.18) brightness(1.04) hue-rotate(-8deg)',
-    description: 'Golden studio glow',
+    name: 'Warm Gold',
+    cssFilter: 'sepia(28%) saturate(1.38) brightness(1.06) hue-rotate(-10deg)',
+    description: 'Golden sunset studio glow',
   },
   {
     id: 'cool',
-    name: 'Cool',
-    cssFilter: 'contrast(1.05) saturate(0.95) brightness(1.02) hue-rotate(14deg)',
+    name: 'Cool Arctic',
+    cssFilter: 'contrast(1.1) saturate(1.12) brightness(1.04) hue-rotate(18deg)',
     description: 'Crisp daylight blue shift',
+  },
+  {
+    id: 'pastel',
+    name: 'Dreamy Pastel',
+    cssFilter: 'brightness(1.14) contrast(0.86) saturate(1.28) hue-rotate(-8deg)',
+    description: 'Airy soft pastel haze',
   },
 ];
 

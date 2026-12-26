@@ -52,7 +52,7 @@ export function SelectPhotosPage({
 
   return (
     <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
-      <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 md:px-10">
+      <header className="flex w-full shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 sm:px-10 md:px-14 lg:px-20 xl:px-24">
         <button
           type="button"
           onClick={onBack}
@@ -66,7 +66,7 @@ export function SelectPhotosPage({
         </span>
       </header>
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-6 py-4 md:min-h-0 md:px-10">
+      <main className="flex w-full flex-1 flex-col gap-4 px-6 py-4 sm:px-10 md:min-h-0 md:px-14 lg:px-20 xl:px-24">
         <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="font-display text-[clamp(1.6rem,2.8vw,2.25rem)] font-semibold leading-tight tracking-tight text-[var(--theme-ink)]">
@@ -172,8 +172,8 @@ export function SelectPhotosPage({
         </div>
       </main>
 
-      <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3.5 md:px-10">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+      <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3.5 sm:px-10 md:px-14 lg:px-20 xl:px-24">
+        <div className="flex w-full items-center justify-between gap-4">
           <span className="truncate text-sm font-medium text-[var(--theme-ink-muted)] tabular-nums">
             {isComplete
               ? `All ${layout.photoCount} slots filled`

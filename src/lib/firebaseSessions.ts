@@ -55,6 +55,9 @@ export interface FirestoreSessionDoc {
   borderColorId: BorderColorId;
   stripFont?: ThemeFontDisplay;
   stripFontSize?: FontSizeScale;
+  stripBold?: boolean;
+  stripItalic?: boolean;
+  stripUnderline?: boolean;
   selectedIndices: number[];
   photoCount: number;
   videoCount: number;
@@ -132,6 +135,9 @@ function docToBoothSession(data: FirestoreSessionDoc, fallbackDeviceId?: string)
     borderColorId: data.borderColorId,
     stripFont: data.stripFont,
     stripFontSize: data.stripFontSize,
+    stripBold: data.stripBold === true,
+    stripItalic: data.stripItalic === true,
+    stripUnderline: data.stripUnderline === true,
     selectedIndices: Array.isArray(data.selectedIndices) ? data.selectedIndices : [],
     eventTitle: data.eventTitle || 'Event Photo Booth',
     layoutFooterText: data.layoutFooterText || '',
@@ -378,6 +384,9 @@ export async function saveSessionToFirestore(
     borderColorId: session.borderColorId,
     stripFont: session.stripFont,
     stripFontSize: session.stripFontSize,
+    stripBold: Boolean(session.stripBold),
+    stripItalic: Boolean(session.stripItalic),
+    stripUnderline: Boolean(session.stripUnderline),
     selectedIndices: session.selectedIndices,
     shareUrl: session.shareUrl || buildSessionShareUrl(session.id, deviceId),
   });
@@ -446,6 +455,9 @@ export async function saveSessionToFirestore(
 
   if (session.stripFont) basePayload.stripFont = session.stripFont;
   if (session.stripFontSize) basePayload.stripFontSize = session.stripFontSize;
+  if (typeof session.stripBold === 'boolean') basePayload.stripBold = session.stripBold;
+  if (typeof session.stripItalic === 'boolean') basePayload.stripItalic = session.stripItalic;
+  if (typeof session.stripUnderline === 'boolean') basePayload.stripUnderline = session.stripUnderline;
 
   try {
     // Ensure device folder exists so Admin can browse devices cleanly
@@ -756,6 +768,9 @@ export async function loadSessionFromFirestore(
         borderColorId: (localMeta?.borderColorId as BorderColorId) || 'white',
         stripFont: localMeta?.stripFont as ThemeFontDisplay | undefined,
         stripFontSize: localMeta?.stripFontSize as FontSizeScale | undefined,
+        stripBold: Boolean(localMeta?.stripBold),
+        stripItalic: Boolean(localMeta?.stripItalic),
+        stripUnderline: Boolean(localMeta?.stripUnderline),
         selectedIndices: localMeta?.selectedIndices || [],
         eventTitle: localMeta?.eventTitle || 'Event Photo Booth',
         layoutFooterText: localMeta?.layoutFooterText || '',
@@ -800,6 +815,9 @@ export async function listMyDeviceSessions(deviceId?: string): Promise<BoothSess
       borderColorId: m.borderColorId as BorderColorId,
       stripFont: m.stripFont as ThemeFontDisplay | undefined,
       stripFontSize: m.stripFontSize as FontSizeScale | undefined,
+      stripBold: Boolean(m.stripBold),
+      stripItalic: Boolean(m.stripItalic),
+      stripUnderline: Boolean(m.stripUnderline),
       selectedIndices: m.selectedIndices || [],
       eventTitle: m.eventTitle,
       layoutFooterText: m.layoutFooterText,
@@ -896,6 +914,9 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
           borderColorId: (meta.borderColorId as BorderColorId) || 'white',
           stripFont: meta.stripFont as ThemeFontDisplay | undefined,
           stripFontSize: meta.stripFontSize as FontSizeScale | undefined,
+          stripBold: Boolean(meta.stripBold),
+          stripItalic: Boolean(meta.stripItalic),
+          stripUnderline: Boolean(meta.stripUnderline),
           selectedIndices: Array.isArray(meta.selectedIndices) ? meta.selectedIndices : [],
           eventTitle: meta.eventTitle || 'Event Photo Booth',
           layoutFooterText: meta.layoutFooterText || '',

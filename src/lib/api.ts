@@ -248,6 +248,9 @@ export async function finalizeBoothSession(params: {
   borderColorId: BorderColorId;
   stripFont?: ThemeFontDisplay;
   stripFontSize?: FontSizeScale;
+  stripBold?: boolean;
+  stripItalic?: boolean;
+  stripUnderline?: boolean;
   selectedIndices: number[];
   eventTitle?: string;
   layoutFooterText?: string;
@@ -280,6 +283,9 @@ export async function finalizeBoothSession(params: {
       faceFilterId: params.faceFilterId || 'none',
       stripFont: params.stripFont,
       stripFontSize: params.stripFontSize,
+      stripBold: params.stripBold,
+      stripItalic: params.stripItalic,
+      stripUnderline: params.stripUnderline,
       eventTitle: params.eventTitle || finalized.eventTitle,
       layoutFooterText: params.layoutFooterText ?? finalized.layoutFooterText,
       isGuest: params.isGuest ?? true,
@@ -307,6 +313,9 @@ export async function finalizeBoothSession(params: {
     borderColorId: params.borderColorId,
     stripFont: params.stripFont,
     stripFontSize: params.stripFontSize,
+    stripBold: params.stripBold,
+    stripItalic: params.stripItalic,
+    stripUnderline: params.stripUnderline,
     selectedIndices: params.selectedIndices,
     eventTitle: params.eventTitle || settings.eventTitle,
     layoutFooterText: params.layoutFooterText ?? settings.layoutFooterText,

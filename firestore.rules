@@ -45,14 +45,19 @@ service cloud.firestore {
 
     function isValidFontDisplay(font) {
       return font in [
-        'Fraunces',
+        'Archivo Black',
+        'Pacifico',
+        'Great Vibes',
         'Playfair Display',
+        'Fredoka',
+        'Silkscreen',
+        'Space Mono',
+        'Bebas Neue',
+        'Fraunces',
         'Cormorant Garamond',
         'Outfit',
         'Bricolage Grotesque',
-        'DM Sans',
-        'Fredoka',
-        'Silkscreen'
+        'DM Sans'
       ];
     }
 
@@ -66,11 +71,14 @@ service cloud.firestore {
         && data.layoutFooterText is string
         && data.layoutFooterText.size() <= 240
         && data.layoutId in ['strip-3', 'strip-4', 'grid-4', 'grid-6']
-        && data.filterId in ['original', 'bw', 'vibrant', 'sepia', 'vintage', 'warm', 'cool']
+        && data.filterId in ['original', 'vibrant', 'bw', 'noir', 'sepia', 'vintage', 'warm', 'cool', 'pastel']
         && (!('faceFilterId' in data) || data.faceFilterId in ['none', 'smooth', 'blemish', 'contour', 'glow', 'rosy'])
         && data.borderColorId in ['black', 'white', 'pink', 'red', 'blue', 'purple', 'yellow', 'green', 'brown', 'gray']
         && (!('stripFont' in data) || isValidFontDisplay(data.stripFont))
         && (!('stripFontSize' in data) || data.stripFontSize in ['sm', 'md', 'lg', 'xl'])
+        && (!('stripBold' in data) || data.stripBold is bool)
+        && (!('stripItalic' in data) || data.stripItalic is bool)
+        && (!('stripUnderline' in data) || data.stripUnderline is bool)
         && data.selectedIndices is list
         && data.selectedIndices.size() <= 6
         && (data.selectedIndices.size() == 0 || (data.selectedIndices[0] is int && data.selectedIndices[0] >= 0 && data.selectedIndices[0] <= 8))
@@ -134,6 +142,9 @@ service cloud.firestore {
         'borderColorId',
         'stripFont',
         'stripFontSize',
+        'stripBold',
+        'stripItalic',
+        'stripUnderline',
         'selectedIndices',
         'photoCount',
         'videoCount',
@@ -188,6 +199,9 @@ service cloud.firestore {
         'borderColorId',
         'stripFont',
         'stripFontSize',
+        'stripBold',
+        'stripItalic',
+        'stripUnderline',
         'selectedIndices',
         'photoCount',
         'videoCount',
@@ -374,6 +388,9 @@ service cloud.firestore {
                 'borderColorId',
                 'stripFont',
                 'stripFontSize',
+                'stripBold',
+                'stripItalic',
+                'stripUnderline',
                 'selectedIndices',
                 'photoCount',
                 'videoCount',

@@ -78,7 +78,7 @@ export function loadDevicePreset(deviceId?: string): DevicePreset | null {
           ? parsed.footerText.slice(0, 240)
           : undefined,
       theme,
-      fontDisplay: parsed.fontDisplay || theme.fontDisplay || 'Fraunces',
+      fontDisplay: parsed.fontDisplay || theme.fontDisplay || 'Playfair Display',
       fontSizeScale: parsed.fontSizeScale || 'md',
       updatedAt: parsed.updatedAt || new Date().toISOString(),
     };
@@ -93,7 +93,7 @@ export function saveDevicePreset(preset: Partial<DevicePreset>, deviceId?: strin
   const nextTheme: BoothTheme = preset.theme
     ? {...(current?.theme || DEFAULT_THEME), ...preset.theme}
     : {...(current?.theme || DEFAULT_THEME)};
-  const nextFont = preset.fontDisplay || nextTheme.fontDisplay || current?.fontDisplay || 'Fraunces';
+  const nextFont = preset.fontDisplay || nextTheme.fontDisplay || current?.fontDisplay || 'Playfair Display';
   nextTheme.fontDisplay = nextFont;
 
   const nextEventTitle =

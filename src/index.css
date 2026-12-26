@@ -11,7 +11,7 @@
   --theme-accent-hover: #b82035;
   --theme-accent-text: #ffffff;
   --theme-darkroom: #0b0b0c;
-  --theme-font-display: "Fraunces", Georgia, serif;
+  --theme-font-display: "Playfair Display", Georgia, serif;
 }
 
 @theme {

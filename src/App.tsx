@@ -149,8 +149,11 @@ export default function App() {
   // Per-strip customizable text, font & size on the Edit Photos page
   const [stripTitle, setStripTitle] = useState<string>('');
   const [stripFooterText, setStripFooterText] = useState<string>('');
-  const [stripFont, setStripFont] = useState<ThemeFontDisplay>('Fraunces');
+  const [stripFont, setStripFont] = useState<ThemeFontDisplay>('Playfair Display');
   const [stripFontSize, setStripFontSize] = useState<FontSizeScale>('md');
+  const [stripBold, setStripBold] = useState<boolean>(false);
+  const [stripItalic, setStripItalic] = useState<boolean>(false);
+  const [stripUnderline, setStripUnderline] = useState<boolean>(false);
 
   const [session, setSession] = useState<BoothSession | null>(null);
   const [finalImageDataUrl, setFinalImageDataUrl] = useState<string>('');
@@ -182,7 +185,7 @@ export default function App() {
       : settings.layoutFooterText || '';
   const effectiveTheme = devicePreset?.theme || settings.theme || DEFAULT_THEME;
   const effectiveFontDisplay: ThemeFontDisplay =
-    devicePreset?.fontDisplay || effectiveTheme.fontDisplay || 'Fraunces';
+    devicePreset?.fontDisplay || effectiveTheme.fontDisplay || 'Playfair Display';
   const effectiveFontSize: FontSizeScale = devicePreset?.fontSizeScale || 'md';
   const effectiveUserEmail = authUser?.email || emailEntry || '';
   const effectiveIsGuest = !authUser && !emailEntry && guestEntered;
@@ -225,10 +228,8 @@ export default function App() {
     return () => unsub();
   }, [navigate]);
 
-  const isAdmin = Boolean(
-    authUser?.emailVerified &&
-      authUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
-  );
+  const isAdminButtonVisible =
+    effectiveUserEmail.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
   useEffect(() => {
     applyThemeToDocument(effectiveTheme, effectiveFontDisplay);
@@ -323,6 +324,9 @@ export default function App() {
     setFilterId('original');
     setFaceFilterId('none');
     setBorderColorId(effectiveTheme.defaultBorderColor || 'white');
+    setStripBold(false);
+    setStripItalic(false);
+    setStripUnderline(false);
     setSession(null);
     sessionPromiseRef.current = null;
     setFinalImageDataUrl('');
@@ -345,9 +349,25 @@ export default function App() {
       title: string,
       footer: string,
       font: ThemeFontDisplay,
-      fontSize: FontSizeScale
+      fontSize: FontSizeScale,
+      bold: boolean,
+      italic: boolean,
+      underline: boolean
     ) =>
-      [layoutId, fId, ffId, bId, indices.join(','), title.trim(), footer.trim(), font, fontSize].join('|'),
+      [
+        layoutId,
+        fId,
+        ffId,
+        bId,
+        indices.join(','),
+        title.trim(),
+        footer.trim(),
+        font,
+        fontSize,
+        bold ? 'b1' : 'b0',
+        italic ? 'i1' : 'i0',
+        underline ? 'u1' : 'u0',
+      ].join('|'),
     []
   );
 
@@ -361,9 +381,25 @@ export default function App() {
       title: string,
       footer: string,
       font: ThemeFontDisplay,
-      fontSize: FontSizeScale
+      fontSize: FontSizeScale,
+      bold: boolean,
+      italic: boolean,
+      underline: boolean
     ) => {
-      const key = buildVideoCacheKey(layoutId, fId, ffId, bId, indices, title, footer, font, fontSize);
+      const key = buildVideoCacheKey(
+        layoutId,
+        fId,
+        ffId,
+        bId,
+        indices,
+        title,
+        footer,
+        font,
+        fontSize,
+        bold,
+        italic,
+        underline
+      );
       const existing = videoPreRenderRef.current;
       if (existing && existing.key === key && !existing.controller.signal.aborted) {
         return existing;
@@ -399,6 +435,9 @@ export default function App() {
           footerText: footer,
           fontDisplay: font,
           fontSizeScale: fontSize,
+          fontBold: bold,
+          fontItalic: italic,
+          fontUnderline: underline,
           signal: controller.signal,
         }),
       };
@@ -431,7 +470,10 @@ export default function App() {
         resolvedTitle,
         stripFooterText,
         stripFont,
-        stripFontSize
+        stripFontSize,
+        stripBold,
+        stripItalic,
+        stripUnderline
       );
     }, 320);
     return () => window.clearTimeout(timer);
@@ -447,6 +489,9 @@ export default function App() {
     stripFooterText,
     stripFont,
     stripFontSize,
+    stripBold,
+    stripItalic,
+    stripUnderline,
     effectiveEventTitle,
     startVideoRenderFor,
   ]);
@@ -656,7 +701,10 @@ export default function App() {
         resolvedTitle,
         stripFooterText,
         stripFont,
-        stripFontSize
+        stripFontSize,
+        stripBold,
+        stripItalic,
+        stripUnderline
       );
 
       const imageSources = selectedIndices
@@ -673,6 +721,9 @@ export default function App() {
         footerText: stripFooterText,
         fontDisplay: stripFont,
         fontSizeScale: stripFontSize,
+        fontBold: stripBold,
+        fontItalic: stripItalic,
+        fontUnderline: stripUnderline,
       });
 
       setFinalImageDataUrl(dataUrl);
@@ -695,6 +746,9 @@ export default function App() {
           borderColorId,
           stripFont,
           stripFontSize,
+          stripBold,
+          stripItalic,
+          stripUnderline,
           selectedIndices,
           eventTitle: resolvedTitle,
           layoutFooterText: stripFooterText,
@@ -827,10 +881,13 @@ export default function App() {
     settings.enabledLayouts,
     shots,
     startVideoRenderFor,
+    stripBold,
     stripFont,
     stripFontSize,
     stripFooterText,
+    stripItalic,
     stripTitle,
+    stripUnderline,
     uploadShotAssets,
   ]);
 
@@ -850,7 +907,10 @@ export default function App() {
       resolvedTitle,
       stripFooterText,
       stripFont,
-      stripFontSize
+      stripFontSize,
+      stripBold,
+      stripItalic,
+      stripUnderline
     );
     void entry.promise
       .then((rendered) => attachRenderedVideo(session.id, rendered))
@@ -873,10 +933,13 @@ export default function App() {
     session,
     settings.enabledLayouts,
     startVideoRenderFor,
+    stripBold,
     stripFont,
     stripFontSize,
     stripFooterText,
+    stripItalic,
     stripTitle,
+    stripUnderline,
   ]);
 
   const handleOpenSessionFrom = useCallback(
@@ -993,7 +1056,7 @@ export default function App() {
           fontDisplay={effectiveFontDisplay}
           fontSizeScale={effectiveFontSize}
           userEmail={effectiveUserEmail}
-          isAdmin={isAdmin}
+          isAdmin={isAdminButtonVisible}
           isGuest={effectiveIsGuest}
           onStart={() => {
             void refreshSettings();
@@ -1075,6 +1138,9 @@ export default function App() {
         stripFooterText={stripFooterText}
         stripFont={stripFont}
         stripFontSize={stripFontSize}
+        stripBold={stripBold}
+        stripItalic={stripItalic}
+        stripUnderline={stripUnderline}
         defaultTitle={effectiveEventTitle}
         defaultFooterText={effectiveFooterText}
         isExporting={isExporting}
@@ -1086,6 +1152,9 @@ export default function App() {
         onChangeStripFooterText={setStripFooterText}
         onChangeStripFont={setStripFont}
         onChangeStripFontSize={setStripFontSize}
+        onChangeStripBold={setStripBold}
+        onChangeStripItalic={setStripItalic}
+        onChangeStripUnderline={setStripUnderline}
         onBack={() => setStep('select')}
         onProceed={() => void handleFinishAndSave()}
       />
@@ -1106,6 +1175,9 @@ export default function App() {
         footerText={stripFooterText}
         fontDisplay={stripFont}
         fontSizeScale={stripFontSize}
+        fontBold={stripBold}
+        fontItalic={stripItalic}
+        fontUnderline={stripUnderline}
         finalImageDataUrl={finalImageDataUrl}
         finalVideoUrl={finalVideoUrl}
         finalVideoFilename={finalVideoFilename}
@@ -1129,7 +1201,7 @@ export default function App() {
         fontDisplay={effectiveFontDisplay}
         fontSizeScale={effectiveFontSize}
         userEmail={effectiveUserEmail}
-        isAdmin={isAdmin}
+        isAdmin={isAdminButtonVisible}
         isGuest={effectiveIsGuest}
         onStart={() => {
           void refreshSettings();

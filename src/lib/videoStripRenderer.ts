@@ -32,6 +32,9 @@ export interface RenderVideoStripOptions {
   footerText: string;
   fontDisplay?: ThemeFontDisplay | string;
   fontSizeScale?: FontSizeScale;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
   signal?: AbortSignal;
 }
 
@@ -659,27 +662,54 @@ export async function renderVideoStrip(
     bgCtx.stroke();
     bgCtx.globalAlpha = 1;
 
+    const drawBgStyledText = (
+      text: string,
+      x: number,
+      y: number,
+      maxWidth: number,
+      fontPx: number,
+      underline: boolean,
+      color: string
+    ) => {
+      bgCtx.fillText(text, x, y, maxWidth);
+      if (!underline) return;
+      const measured = Math.min(bgCtx.measureText(text).width, maxWidth);
+      const thickness = Math.max(1, Math.round(fontPx * 0.07));
+      const lineY = Math.round(y + fontPx * 0.42);
+      bgCtx.fillStyle = color;
+      bgCtx.fillRect(Math.round(x - measured / 2), lineY, Math.round(measured), thickness);
+    };
+
     const fontStack = getFontStack(options.fontDisplay);
+    const titleStyle = options.fontItalic ? 'italic ' : '';
+    const titleWeight = options.fontBold ? '700' : '400';
+    const subStyle = options.fontItalic ? 'italic ' : '';
+    const subWeight = options.fontBold ? '700' : '500';
+    const underline = Boolean(options.fontUnderline);
+
     bgCtx.fillStyle = border.textColor;
-    bgCtx.font = `600 ${titleFontSize}px ${fontStack}`;
+    bgCtx.font = `${titleStyle}${titleWeight} ${titleFontSize}px ${fontStack}`;
     bgCtx.textAlign = 'center';
     bgCtx.textBaseline = 'middle';
     const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
-    bgCtx.fillText(trimmedTitle, centerX, titleY, maxTextWidth);
+    drawBgStyledText(trimmedTitle, centerX, titleY, maxTextWidth, titleFontSize, underline, border.textColor);
 
     if (footerLines.length > 0) {
       bgCtx.fillStyle = border.subTextColor;
-      bgCtx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      bgCtx.font = `${subStyle}${subWeight} ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
       const subStartOffset = Math.max(
         metrics.subtitleGapY * scale,
         Math.round(titleFontSize * 0.92)
       );
       footerLines.forEach((line, idx) => {
-        bgCtx.fillText(
+        drawBgStyledText(
           line,
           centerX,
           titleY + subStartOffset + idx * lineStepY,
-          maxTextWidth
+          maxTextWidth,
+          subFontSize,
+          underline,
+          border.subTextColor
         );
       });
     }

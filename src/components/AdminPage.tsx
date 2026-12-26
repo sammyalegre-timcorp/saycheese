@@ -44,7 +44,7 @@ import {
   subscribeAdminDeviceChanges,
   type DeviceFolderSummary,
 } from '../lib/firebaseSessions.ts';
-import {downloadSelectedSessions} from '../lib/batchDownload.ts';
+import {downloadSessionsZip, type ZipFolderMode} from '../lib/batchDownload.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
@@ -136,11 +136,11 @@ export function AdminPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [batchProgress, setBatchProgress] = useState('');
-  const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
+  const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [zipFolderMode, setZipFolderMode] = useState<ZipFolderMode>('per-session');
+  const [includeVideosInZip, setIncludeVideosInZip] = useState(true);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
-  const [includeVideosInDownload, setIncludeVideosInDownload] = useState(false);
-  const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
-  const [downloadNotice, setDownloadNotice] = useState('');
+  const [qrModal, setQrModal] = useState<{session: BoothSession; dataUrl: string} | null>(null);
   const [dbViewMode, setDbViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('admin-db-view-mode') === 'grid' ? 'grid' : 'list';
@@ -451,66 +451,72 @@ export function AdminPage({
     });
   }, [sessions, selectedDevice, eventTitleFilter, searchQuery, datePreset, customDate, statusFilter]);
 
-  const getSessionKey = (s: BoothSession) => `${s.deviceId || 'legacy'}:${s.id}`;
+  const getSessionKey = useCallback((s: BoothSession) => `${s.deviceId || 'legacy'}:${s.id}`, []);
 
-  const toggleSelectSession = (s: BoothSession) => {
-    const key = getSessionKey(s);
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
+  const toggleSelectSession = useCallback(
+    (s: BoothSession) => {
+      const key = getSessionKey(s);
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [getSessionKey]
+  );
 
   const selectedFilteredSessions = useMemo(
     () => filteredSessions.filter((s) => selectedKeys.has(getSessionKey(s))),
-    [filteredSessions, selectedKeys]
+    [filteredSessions, selectedKeys, getSessionKey]
   );
 
   const allFilteredSelected =
-    filteredSessions.length > 0 &&
-    selectedFilteredSessions.length === filteredSessions.length;
+    filteredSessions.length > 0 && selectedFilteredSessions.length === filteredSessions.length;
 
-  const toggleSelectAllFiltered = () => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (allFilteredSelected) {
+  const handleToggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
         for (const s of filteredSessions) next.delete(getSessionKey(s));
-      } else {
+        return next;
+      });
+    } else {
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
         for (const s of filteredSessions) next.add(getSessionKey(s));
-      }
-      return next;
-    });
+        return next;
+      });
+    }
   };
 
-  const selectedHasVideos = useMemo(
-    () => selectedFilteredSessions.some((s) => Boolean(s.finalVideo?.url)),
-    [selectedFilteredSessions]
-  );
-
-  const handleDownloadSelected = async () => {
-    if (selectedFilteredSessions.length === 0 || isDownloadingSelected) return;
-    setIsDownloadingSelected(true);
-    setDownloadNotice('');
+  const handleDownloadBatch = async (targets: BoothSession[], label: string) => {
+    if (targets.length === 0 || isDownloadingZip || batchProgress) return;
+    setIsDownloadingZip(true);
     try {
-      const {downloaded, skipped} = await downloadSelectedSessions(
-        selectedFilteredSessions,
-        {
-          includeVideos: includeVideosInDownload && selectedHasVideos,
-          zipPrefix: 'admin-photobooth',
-        }
-      );
-      if (downloaded === 0) {
-        setDownloadNotice('No downloadable photos found in the selected items.');
-      } else if (skipped > 0) {
-        setDownloadNotice(`Downloaded ${downloaded} file${downloaded === 1 ? '' : 's'} (${skipped} unavailable).`);
+      const res = await downloadSessionsZip(targets, {
+        folderMode: zipFolderMode,
+        includeVideos: includeVideosInZip,
+        zipLabel: label,
+        onProgress: (msg) => setBatchProgress(msg),
+      });
+      if (res.downloadedFiles === 0) {
+        setBatchProgress('No downloadable photos or videos found for the selected items.');
       } else {
-        setDownloadNotice(`Downloaded ${downloaded} file${downloaded === 1 ? '' : 's'}.`);
+        const skipNote =
+          res.skippedSessions > 0 ? ` (${res.skippedSessions} skipped — no saved media)` : '';
+        setBatchProgress(
+          `Downloaded ${res.downloadedFiles} file${res.downloadedFiles === 1 ? '' : 's'} from ${res.downloadedSessions} session${res.downloadedSessions === 1 ? '' : 's'}${skipNote}.`
+        );
       }
-      window.setTimeout(() => setDownloadNotice(''), 3500);
+      setTimeout(() => setBatchProgress(''), 4500);
+    } catch (err) {
+      setBatchProgress(
+        err instanceof Error ? `Download failed: ${err.message}` : 'Could not build ZIP download.'
+      );
+      setTimeout(() => setBatchProgress(''), 4500);
     } finally {
-      setIsDownloadingSelected(false);
+      setIsDownloadingZip(false);
     }
   };
 
@@ -595,7 +601,7 @@ export function AdminPage({
     <div className="min-h-[100dvh] bg-[var(--theme-canvas)] text-[var(--theme-ink)]">
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 md:px-8">
+        <div className="flex w-full items-center justify-between gap-3 px-6 py-3 sm:px-10 md:px-14 lg:px-20 xl:px-24">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -633,7 +639,7 @@ export function AdminPage({
         </div>
 
         {/* Navigation Tabs (Booth Name & Theme removed per requirement) */}
-        <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2 md:px-8">
+        <div className="flex w-full gap-1 overflow-x-auto px-6 pb-2 sm:px-10 md:px-14 lg:px-20 xl:px-24">
           {(
             [
               {id: 'sessions', label: 'Database & Sessions'},
@@ -658,7 +664,7 @@ export function AdminPage({
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 md:px-8">
+      <main className="w-full px-6 py-6 sm:px-10 md:px-14 lg:px-20 xl:px-24">
         {/* DATABASE & SESSIONS */}
         {tab === 'sessions' && (
           <section className="space-y-4">
@@ -735,6 +741,105 @@ export function AdminPage({
                 {batchProgress}
               </div>
             )}
+
+            {/* Multi-select & Batch ZIP download bar (respects active filters) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--theme-ink)]">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={handleToggleSelectAllFiltered}
+                    disabled={filteredSessions.length === 0}
+                    className="h-4 w-4 accent-[var(--theme-accent)]"
+                  />
+                  <span>
+                    {selectedFilteredSessions.length > 0
+                      ? `${selectedFilteredSessions.length} selected`
+                      : 'Select all shown'}
+                  </span>
+                </label>
+
+                {selectedFilteredSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedKeys(new Set())}
+                    className="text-xs font-medium text-[var(--theme-ink-muted)] underline-offset-2 hover:text-[var(--theme-ink)] hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+
+                <span className="hidden h-4 w-px bg-[var(--theme-hairline)] sm:inline-block" />
+
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--theme-ink-muted)]">
+                  <input
+                    type="checkbox"
+                    checked={includeVideosInZip}
+                    onChange={(e) => setIncludeVideosInZip(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--theme-accent)]"
+                  />
+                  <span>Include videos</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="ZIP folder organization"
+                  value={zipFolderMode}
+                  onChange={(e) => setZipFolderMode(e.target.value as ZipFolderMode)}
+                  style={{colorScheme: 'light'}}
+                  className="min-h-[36px] rounded-lg border border-[var(--theme-hairline)] bg-white px-2.5 text-xs font-medium text-neutral-900 focus:outline-none"
+                >
+                  <option value="per-session" className="bg-white text-neutral-900">
+                    1 folder per session (zipped)
+                  </option>
+                  <option value="single-folder" className="bg-white text-neutral-900">
+                    All photos &amp; videos in 1 folder (zipped)
+                  </option>
+                </select>
+
+                {selectedFilteredSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleDownloadBatch(
+                        selectedFilteredSessions,
+                        eventTitleFilter !== 'all' ? eventTitleFilter : 'Selected Sessions'
+                      )
+                    }
+                    disabled={isDownloadingZip || Boolean(batchProgress)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--theme-accent)] bg-[var(--theme-surface)] px-3 text-xs font-semibold text-[var(--theme-accent)] hover:bg-[var(--theme-accent)] hover:text-[var(--theme-accent-text)] disabled:opacity-50"
+                  >
+                    {isDownloadingZip ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>Download Selected ({selectedFilteredSessions.length})</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleDownloadBatch(
+                      filteredSessions,
+                      eventTitleFilter !== 'all' ? eventTitleFilter : settings?.eventTitle || 'All Sessions'
+                    )
+                  }
+                  disabled={filteredSessions.length === 0 || isDownloadingZip || Boolean(batchProgress)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-3.5 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] disabled:opacity-50"
+                >
+                  {isDownloadingZip ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>Download All ({filteredSessions.length})</span>
+                </button>
+              </div>
+            </div>
 
             {/* Instant client-side filters with explicit readable dropdown colors */}
             <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-3.5 sm:grid-cols-2 lg:grid-cols-5">
@@ -827,77 +932,6 @@ export function AdminPage({
               )}
             </div>
 
-            {/* Selection & Batch Download Bar */}
-            {filteredSessions.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3.5 py-2.5">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--theme-ink)]">
-                    <input
-                      type="checkbox"
-                      checked={allFilteredSelected}
-                      onChange={toggleSelectAllFiltered}
-                      className="h-4 w-4 cursor-pointer rounded accent-[var(--theme-accent)]"
-                    />
-                    <span>
-                      {allFilteredSelected
-                        ? `All selected (${filteredSessions.length})`
-                        : `Select all (${filteredSessions.length})`}
-                    </span>
-                  </label>
-                  {selectedFilteredSessions.length > 0 && (
-                    <span className="text-xs font-medium text-[var(--theme-ink-muted)]">
-                      {selectedFilteredSessions.length} selected
-                    </span>
-                  )}
-                  {selectedHasVideos && (
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--theme-ink-muted)]">
-                      <input
-                        type="checkbox"
-                        checked={includeVideosInDownload}
-                        onChange={(e) => setIncludeVideosInDownload(e.target.checked)}
-                        className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--theme-accent)]"
-                      />
-                      <span>Include videos</span>
-                    </label>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {downloadNotice && (
-                    <span className="text-xs font-medium text-[var(--theme-accent)]">
-                      {downloadNotice}
-                    </span>
-                  )}
-                  {selectedFilteredSessions.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedKeys(new Set())}
-                        className="inline-flex min-h-[34px] items-center rounded-lg border border-[var(--theme-hairline)] px-3 text-xs font-semibold text-[var(--theme-ink-muted)] hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
-                      >
-                        Clear
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadSelected()}
-                        disabled={isDownloadingSelected}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--theme-accent)] px-3.5 text-xs font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)] disabled:opacity-60"
-                      >
-                        {isDownloadingSelected ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        <span>
-                          Download Selected ({selectedFilteredSessions.length})
-                        </span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-
             {loadingSessions && sessions.length === 0 ? (
               <div className="flex justify-center py-16">
                 <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
@@ -907,14 +941,13 @@ export function AdminPage({
                 No sessions match the selected filters.
               </div>
             ) : dbViewMode === 'grid' ? (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {filteredSessions.map((s) => {
                   const needsMp4 = isWebmVideo(s);
                   const deleted = Boolean(s.deletedAt) || isExpiredGuest(s);
                   const isBusy = convertingId === s.id;
                   const devId = s.deviceId || 'legacy';
-                  const rowKey = getSessionKey(s);
-                  const isSelected = selectedKeys.has(rowKey);
+                  const isSelected = selectedKeys.has(getSessionKey(s));
                   const devLabel =
                     devId === 'legacy'
                       ? 'Legacy Booth'
@@ -930,25 +963,28 @@ export function AdminPage({
                   return (
                     <article
                       key={`${devId}-${s.id}`}
-                      className={`relative flex flex-col overflow-hidden rounded-xl border bg-[var(--theme-surface)] shadow-sm transition-colors ${
+                      className={`relative flex flex-col overflow-hidden rounded-xl border bg-[var(--theme-surface)] shadow-sm transition-shadow ${
                         isSelected
-                          ? 'border-[var(--theme-accent)] ring-2 ring-[var(--theme-accent)]/40'
+                          ? 'border-[var(--theme-accent)] ring-2 ring-[var(--theme-accent)]/35'
                           : deleted
                             ? 'border-amber-500/50 opacity-85'
                             : 'border-[var(--theme-hairline)]'
                       }`}
                     >
                       <label
-                        aria-label={`Select ${s.eventTitle}`}
-                        className="absolute left-2.5 top-2.5 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 shadow-sm backdrop-blur-sm"
+                        title="Select for batch download"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute left-2.5 top-2.5 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)]/95 shadow-sm"
                       >
                         <input
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => toggleSelectSession(s)}
-                          className="h-4 w-4 cursor-pointer accent-[var(--theme-accent)]"
+                          aria-label={`Select session ${s.eventTitle}`}
+                          className="h-4 w-4 accent-[var(--theme-accent)]"
                         />
                       </label>
+
                       <button
                         type="button"
                         onClick={() => onOpenSession(s.id, s.deviceId)}
@@ -1085,10 +1121,10 @@ export function AdminPage({
                 <div className="hidden grid-cols-[28px_84px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-4 border-b border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--theme-ink-muted)] md:grid">
                   <input
                     type="checkbox"
-                    aria-label="Select all sessions"
                     checked={allFilteredSelected}
-                    onChange={toggleSelectAllFiltered}
-                    className="h-4 w-4 cursor-pointer accent-[var(--theme-accent)]"
+                    onChange={handleToggleSelectAllFiltered}
+                    aria-label="Select all shown sessions"
+                    className="h-4 w-4 accent-[var(--theme-accent)]"
                   />
                   <span>Photo Preview</span>
                   <span>Event Name</span>
@@ -1103,8 +1139,7 @@ export function AdminPage({
                     const deleted = Boolean(s.deletedAt) || isExpiredGuest(s);
                     const isBusy = convertingId === s.id;
                     const devId = s.deviceId || 'legacy';
-                    const rowKey = getSessionKey(s);
-                    const isSelected = selectedKeys.has(rowKey);
+                    const isSelected = selectedKeys.has(getSessionKey(s));
                     const devLabel =
                       devId === 'legacy'
                         ? 'Legacy Booth'
@@ -1120,19 +1155,19 @@ export function AdminPage({
                     return (
                       <li
                         key={`${devId}-${s.id}`}
-                        className={`grid grid-cols-[28px_72px_minmax(0,1fr)] items-center gap-3 px-3.5 py-3 transition-colors md:grid-cols-[28px_84px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:gap-4 md:px-4 ${
-                          isSelected
-                            ? 'bg-[var(--theme-accent)]/10'
-                            : 'hover:bg-[var(--theme-surface-alt)]/60'
+                        className={`grid grid-cols-[28px_72px_minmax(0,1fr)] items-center gap-3 px-3.5 py-3 transition-colors hover:bg-[var(--theme-surface-alt)]/60 md:grid-cols-[28px_84px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:gap-4 md:px-4 ${
+                          isSelected ? 'bg-[var(--theme-accent)]/5' : ''
                         } ${deleted ? 'opacity-80' : ''}`}
                       >
+                        {/* 0. Checkbox */}
                         <input
                           type="checkbox"
-                          aria-label={`Select ${s.eventTitle}`}
                           checked={isSelected}
                           onChange={() => toggleSelectSession(s)}
-                          className="h-4 w-4 cursor-pointer justify-self-center accent-[var(--theme-accent)]"
+                          aria-label={`Select session ${s.eventTitle}`}
+                          className="h-4 w-4 cursor-pointer accent-[var(--theme-accent)]"
                         />
+
                         {/* 1. Photo Preview */}
                         <button
                           type="button"

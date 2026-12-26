@@ -38,7 +38,7 @@ export function LayoutSelectPage({
   return (
     <div className="flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
       {/* Compact top bar */}
-      <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 md:px-10">
+      <header className="flex w-full shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 sm:px-10 md:px-14 lg:px-20 xl:px-24">
         <button
           type="button"
           onClick={onBack}
@@ -53,7 +53,7 @@ export function LayoutSelectPage({
       </header>
 
       {/* Main content area stretches inside remaining height */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-6 py-5 md:min-h-0 md:px-10">
+      <main className="flex w-full flex-1 flex-col gap-5 px-6 py-5 sm:px-10 md:min-h-0 md:px-14 lg:px-20 xl:px-24">
         <div className="shrink-0">
           <h1
             className="font-display text-[clamp(1.75rem,3.2vw,2.5rem)] font-semibold leading-tight tracking-tight text-[var(--theme-ink)]"
@@ -134,8 +134,8 @@ export function LayoutSelectPage({
       </main>
 
       {/* Non-overlapping docked bottom action bar */}
-      <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3.5 md:px-10">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+      <footer className="shrink-0 border-t border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-6 py-3.5 sm:px-10 md:px-14 lg:px-20 xl:px-24">
+        <div className="flex w-full items-center justify-between gap-4">
           <span className="truncate text-sm font-medium text-[var(--theme-ink-muted)]">
             {selectedLayout
               ? `Selected: ${availableLayouts.find((l) => l.id === selectedLayout)?.name ?? ''}`

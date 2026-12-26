@@ -37,6 +37,9 @@ interface OutputPageProps {
   footerText: string;
   fontDisplay?: ThemeFontDisplay;
   fontSizeScale?: FontSizeScale;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
   finalImageDataUrl: string;
   finalVideoUrl: string;
   finalVideoFilename: string;
@@ -61,6 +64,9 @@ export function OutputPage({
   footerText,
   fontDisplay,
   fontSizeScale = 'md',
+  fontBold = false,
+  fontItalic = false,
+  fontUnderline = false,
   finalImageDataUrl,
   finalVideoUrl,
   finalVideoFilename,
@@ -133,7 +139,7 @@ export function OutputPage({
       </div>
 
       <div className="no-print flex min-h-screen flex-col bg-transparent text-[var(--theme-ink)] md:h-screen md:overflow-hidden">
-        <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 md:px-10">
+        <header className="flex w-full shrink-0 items-center justify-between gap-6 border-b border-[var(--theme-hairline)] px-6 py-3 sm:px-10 md:px-14 lg:px-20 xl:px-24">
           <span className="inline-flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--theme-ink)] whitespace-nowrap shrink-0">
             <ThemeEmblem theme={theme} className="h-4.5 w-4.5 text-[var(--theme-accent)]" />
             <span>{brandName}</span>
@@ -148,7 +154,7 @@ export function OutputPage({
           </button>
         </header>
 
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-6 py-4 md:min-h-0 md:px-10">
+        <main className="flex w-full flex-1 flex-col gap-4 px-6 py-4 sm:px-10 md:min-h-0 md:px-14 lg:px-20 xl:px-24">
           <div className="grid flex-1 gap-6 md:min-h-0 lg:grid-cols-12">
             {/* Left: Photo Strip & Moving Video Strip preview */}
             <section className="flex flex-col overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] p-4 md:min-h-0 lg:col-span-6">
@@ -182,6 +188,9 @@ export function OutputPage({
                         footerText={footerText}
                         fontDisplay={fontDisplay}
                         fontSizeScale={fontSizeScale}
+                        fontBold={fontBold}
+                        fontItalic={fontItalic}
+                        fontUnderline={fontUnderline}
                       />
                     </div>
                   </div>
@@ -233,6 +242,9 @@ export function OutputPage({
                         footerText={footerText}
                         fontDisplay={fontDisplay}
                         fontSizeScale={fontSizeScale}
+                        fontBold={fontBold}
+                        fontItalic={fontItalic}
+                        fontUnderline={fontUnderline}
                       />
                     )}
                   </div>

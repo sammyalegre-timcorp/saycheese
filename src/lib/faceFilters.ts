@@ -31,61 +31,61 @@ export const FACE_FILTERS: FaceFilterDefinition[] = [
   {
     id: 'smooth',
     name: 'Smooth',
-    description: 'Soft even skin finish',
-    cssFilter: 'brightness(1.04) contrast(0.95) saturate(1.02)',
-    smoothAlpha: 0.34,
-    smoothBlurRatio: 0.0085,
+    description: 'Airbrushed porcelain skin',
+    cssFilter: 'brightness(1.09) contrast(0.88) saturate(1.06)',
+    smoothAlpha: 0.62,
+    smoothBlurRatio: 0.014,
     contourAlpha: 0,
-    tintColor: '#FFF7F2',
-    tintAlpha: 0.07,
+    tintColor: '#FFF5EE',
+    tintAlpha: 0.16,
     tintBlendMode: 'screen',
   },
   {
     id: 'blemish',
     name: 'Blemish Soft',
-    description: 'Gentle soft-focus blur',
-    cssFilter: 'brightness(1.05) contrast(0.94)',
-    smoothAlpha: 0.44,
-    smoothBlurRatio: 0.012,
+    description: 'Dreamy soft-focus blur',
+    cssFilter: 'brightness(1.11) contrast(0.86) saturate(0.98)',
+    smoothAlpha: 0.74,
+    smoothBlurRatio: 0.018,
     contourAlpha: 0,
-    tintColor: '#FFF9F6',
-    tintAlpha: 0.08,
+    tintColor: '#FFF8F4',
+    tintAlpha: 0.2,
     tintBlendMode: 'soft-light',
   },
   {
     id: 'contour',
     name: 'Contour',
     description: 'Sculpted studio depth',
-    cssFilter: 'contrast(1.14) saturate(1.06) brightness(0.99)',
-    smoothAlpha: 0.16,
-    smoothBlurRatio: 0.005,
-    contourAlpha: 0.28,
-    tintColor: '#8B5E47',
-    tintAlpha: 0.09,
+    cssFilter: 'contrast(1.32) saturate(1.12) brightness(0.97)',
+    smoothAlpha: 0.28,
+    smoothBlurRatio: 0.008,
+    contourAlpha: 0.56,
+    tintColor: '#7A4830',
+    tintAlpha: 0.22,
     tintBlendMode: 'multiply',
   },
   {
     id: 'glow',
     name: 'Radiant Glow',
-    description: 'Luminous bright highlight',
-    cssFilter: 'brightness(1.1) contrast(1.02) saturate(1.08)',
-    smoothAlpha: 0.26,
-    smoothBlurRatio: 0.009,
+    description: 'Golden sunlit highlight',
+    cssFilter: 'brightness(1.22) contrast(1.06) saturate(1.18)',
+    smoothAlpha: 0.45,
+    smoothBlurRatio: 0.013,
     contourAlpha: 0,
-    tintColor: '#FFEAD2',
-    tintAlpha: 0.16,
+    tintColor: '#FFE0B5',
+    tintAlpha: 0.34,
     tintBlendMode: 'screen',
   },
   {
     id: 'rosy',
     name: 'Rosy Blush',
-    description: 'Warm healthy pink tint',
-    cssFilter: 'brightness(1.05) contrast(0.98) saturate(1.12)',
-    smoothAlpha: 0.24,
-    smoothBlurRatio: 0.007,
+    description: 'Warm pink cheek glow',
+    cssFilter: 'brightness(1.09) contrast(0.95) saturate(1.26)',
+    smoothAlpha: 0.38,
+    smoothBlurRatio: 0.011,
     contourAlpha: 0,
-    tintColor: '#F59BB2',
-    tintAlpha: 0.14,
+    tintColor: '#FF6E9C',
+    tintAlpha: 0.28,
     tintBlendMode: 'soft-light',
   },
 ];
@@ -122,16 +122,16 @@ export function applyFaceRetouchToCanvasCell(
 
   // Soft skin smoothing pass (blurred screen/normal veil)
   if (!skipHeavyBlur && face.smoothAlpha > 0 && face.smoothBlurRatio > 0) {
-    const blurPx = Math.max(1.5, Math.min(12, Math.round(w * face.smoothBlurRatio)));
+    const blurPx = Math.max(2, Math.min(18, Math.round(w * face.smoothBlurRatio)));
     ctx.save();
     ctx.globalAlpha = face.smoothAlpha;
-    ctx.filter = `blur(${blurPx}px) brightness(1.06)`;
+    ctx.filter = `blur(${blurPx}px) brightness(1.08)`;
     drawSourceFn();
     ctx.restore();
     void source;
   }
 
-  // Subtle tonal tint (rosy blush / golden glow / warm bronze)
+  // Distinct tonal tint (rosy blush / golden glow / warm bronze)
   if (face.tintColor && face.tintAlpha && face.tintAlpha > 0) {
     ctx.save();
     ctx.globalAlpha = face.tintAlpha;
@@ -141,16 +141,35 @@ export function applyFaceRetouchToCanvasCell(
     ctx.restore();
   }
 
-  // Subtle studio contour edge vignette to sculpt cheekbones & frame faces
+  // Extra radial rosy cheek glow so Rosy Blush reads unmistakably
+  if (face.id === 'rosy') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    const r = Math.min(w, h) * 0.28;
+    const cheeks = [
+      {cx: x + w * 0.34, cy: y + h * 0.54},
+      {cx: x + w * 0.66, cy: y + h * 0.54},
+    ];
+    for (const c of cheeks) {
+      const blush = ctx.createRadialGradient(c.cx, c.cy, 0, c.cx, c.cy, r);
+      blush.addColorStop(0, 'rgba(255, 78, 136, 0.52)');
+      blush.addColorStop(1, 'rgba(255, 78, 136, 0)');
+      ctx.fillStyle = blush;
+      ctx.fillRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  // Studio contour edge vignette to sculpt cheekbones & frame faces
   if (face.contourAlpha > 0) {
     ctx.save();
     const cx = x + w / 2;
     const cy = y + h * 0.45;
     const outerR = Math.max(w, h) * 0.72;
-    const grad = ctx.createRadialGradient(cx, cy, outerR * 0.28, cx, cy, outerR);
-    grad.addColorStop(0, 'rgba(255, 248, 240, 0.08)');
-    grad.addColorStop(0.65, 'rgba(40, 22, 16, 0.05)');
-    grad.addColorStop(1, `rgba(28, 16, 12, ${face.contourAlpha})`);
+    const grad = ctx.createRadialGradient(cx, cy, outerR * 0.24, cx, cy, outerR);
+    grad.addColorStop(0, 'rgba(255, 248, 240, 0.16)');
+    grad.addColorStop(0.58, 'rgba(40, 22, 16, 0.08)');
+    grad.addColorStop(1, `rgba(24, 12, 8, ${face.contourAlpha})`);
     ctx.fillStyle = grad;
     ctx.fillRect(x, y, w, h);
     ctx.restore();

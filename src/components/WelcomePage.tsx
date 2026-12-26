@@ -6,7 +6,6 @@ import {
   Loader2,
   LogOut,
   Palette,
-  Pencil,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -14,17 +13,18 @@ import {
   User,
   X,
 } from 'lucide-react';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   ALLOWED_DISPLAY_FONTS,
   DEFAULT_THEME,
   FONT_SIZE_OPTIONS,
   getFontStack,
-  splitFooterLines,
+  resolveThemeStyle,
   type BoothSettings,
   type BoothTheme,
   type FontSizeScale,
   type ThemeFontDisplay,
+  type ThemeStyleId,
 } from '../shared/types.ts';
 import {READY_MADE_THEMES} from '../shared/themes.ts';
 import {generateAdminTheme} from '../lib/api.ts';
@@ -56,8 +56,25 @@ interface WelcomePageProps {
   onSwitchAccount: () => void;
 }
 
-const HERO_IMAGE_PATH =
-  '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg';
+const THEME_HERO_IMAGES: Record<ThemeStyleId, string> = {
+  editorial: '/src/assets/images/welcome_booth_cartoon_1798120165006.jpg',
+  christmas: '/src/assets/images/booth_christmas_1798288918594.jpg',
+  pixel: '/src/assets/images/booth_pixel_1798288918498.jpg',
+  cutesy: '/src/assets/images/booth_cutesy_1798288918472.jpg',
+  gala: '/src/assets/images/booth_gala_1798288920531.jpg',
+  neon: '/src/assets/images/booth_neon_1798288966757.jpg',
+  spooky: '/src/assets/images/booth_spooky_1798288921394.jpg',
+  botanical: '/src/assets/images/booth_botanical_1798288970640.jpg',
+  coastal: '/src/assets/images/booth_coastal_1798288968421.jpg',
+  autumn: '/src/assets/images/booth_autumn_1798288970564.jpg',
+  sakura: '/src/assets/images/booth_sakura_1798288968782.jpg',
+  winter: '/src/assets/images/booth_winter_1798288990241.jpg',
+  monochrome: '/src/assets/images/booth_monochrome_1798288989130.jpg',
+  royal: '/src/assets/images/booth_royal_1798288990686.jpg',
+  sunshine: '/src/assets/images/booth_sunshine_1798288994022.jpg',
+  coral: '/src/assets/images/booth_coral_1798289012969.jpg',
+  matcha: '/src/assets/images/booth_matcha_1798289014220.jpg',
+};
 
 export function WelcomePage({
   settings,
@@ -81,13 +98,16 @@ export function WelcomePage({
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [draftEventTitle, setDraftEventTitle] = useState(eventTitle);
   const [draftFooterText, setDraftFooterText] = useState(footerText);
-  const [editingFooterInline, setEditingFooterInline] = useState(false);
-  const [inlineFooterDraft, setInlineFooterDraft] = useState(footerText);
   const [aiPrompt, setAiPrompt] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiError, setAiError] = useState('');
 
-  const footerLines = splitFooterLines(footerText);
+  const themeStyle = resolveThemeStyle(theme);
+  const heroImageSrc = THEME_HERO_IMAGES[themeStyle] || THEME_HERO_IMAGES.editorial;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [heroImageSrc]);
 
   const openCustomizer = () => {
     setDraftEventTitle(eventTitle);
@@ -119,15 +139,10 @@ export function WelcomePage({
     }
   };
 
-  const handleSaveInlineFooter = () => {
-    onSaveDevicePreset({footerText: inlineFooterDraft});
-    setEditingFooterInline(false);
-  };
-
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-transparent text-[var(--theme-ink)] md:h-[100dvh] md:overflow-hidden">
+    <div className="flex min-h-[100dvh] flex-col bg-transparent text-[var(--theme-ink)] landscape:h-[100dvh] landscape:overflow-hidden md:h-[100dvh] md:overflow-hidden">
       {/* Compact top header showing Admin-set booth name (read-only) & account badge */}
-      <header className="mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-3 px-4 py-2.5 md:px-10 md:py-3">
+      <header className="flex w-full shrink-0 items-center justify-between gap-3 px-6 py-3 sm:px-10 md:px-14 lg:px-20 xl:px-24">
         <span className="inline-flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight text-[var(--theme-ink)] md:text-2xl">
           <ThemeEmblem theme={theme} className="h-5 w-5 shrink-0 text-[var(--theme-accent)]" />
           <span className="truncate" style={{fontFamily: getFontStack(fontDisplay)}}>
@@ -185,71 +200,75 @@ export function WelcomePage({
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-between gap-3 px-4 pb-5 pt-1 md:min-h-0 md:gap-4 md:px-10 md:pb-6">
-        {/* Top compact header: Event title (shown on photostrip) + hero illustration */}
-        <section className="flex w-full shrink-0 flex-col items-center justify-center gap-3 text-center sm:flex-row sm:gap-4 sm:text-left">
-          <div className="h-20 w-28 shrink-0 overflow-hidden rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] shadow-sm sm:h-24 sm:w-36 md:h-28 md:w-40">
+      <main className="flex w-full flex-1 flex-col items-center justify-between gap-4 px-6 pb-6 pt-2 sm:px-10 landscape:min-h-0 landscape:gap-5 landscape:pb-6 md:min-h-0 md:px-14 lg:px-20 xl:px-24">
+        {/* Top header: Event title (shown on photostrip) + still theme-matched hero illustration */}
+        <section className="flex w-full shrink-0 flex-col items-center justify-center gap-3 text-center sm:flex-row sm:gap-6 sm:text-left landscape:flex-row landscape:gap-6 landscape:text-left">
+          <div className="h-24 w-32 shrink-0 overflow-hidden rounded-2xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] shadow-sm sm:h-28 sm:w-40 md:h-32 md:w-48 lg:h-36 lg:w-52">
             {!imgFailed ? (
               <img
-                src={HERO_IMAGE_PATH}
-                alt="Cartoon illustration of friends laughing with props inside the photo booth"
+                src={heroImageSrc}
+                alt={`Photo booth illustration for ${theme.name || 'the current theme'}`}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover object-center"
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center">
-                <Camera className="h-7 w-7 text-[var(--theme-ink-muted)]" />
+                <Camera className="h-8 w-8 text-[var(--theme-ink-muted)]" />
               </div>
             )}
           </div>
 
           <div className="min-w-0 flex-1">
             <h1
-              className="text-[clamp(1.6rem,3.3vw,2.6rem)] font-semibold leading-[1.08] tracking-tight text-[var(--theme-ink)]"
+              className="text-[clamp(1.75rem,3.6vw,3rem)] font-semibold leading-[1.06] tracking-tight text-[var(--theme-ink)]"
               style={{textWrap: 'balance', fontFamily: getFontStack(fontDisplay)}}
             >
               {eventTitle}
             </h1>
-            <p className="mt-1 max-w-xl text-xs leading-snug text-[var(--theme-ink-muted)] sm:text-sm md:text-[15px]">
+            <p className="mt-1.5 max-w-3xl text-sm leading-snug text-[var(--theme-ink-muted)] md:text-base lg:text-lg">
               {settings.welcomeMessage}
             </p>
           </div>
         </section>
 
         {/* CENTERPIECE: 5-step instructions + See Gallery action right inside the Instructions part */}
-        <section className="flex w-full flex-1 flex-col justify-center gap-2.5 md:min-h-0">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--theme-ink-muted)]">
+        <section className="flex w-full flex-1 flex-col justify-center gap-3 landscape:min-h-0 landscape:gap-4 md:min-h-0">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-0.5">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--theme-ink-muted)] md:text-sm">
               How It Works
             </h2>
             <button
               type="button"
               onClick={onOpenGallery}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--theme-accent)]/40 bg-[var(--theme-surface)] px-3 py-1 text-xs font-semibold text-[var(--theme-accent)] transition-colors hover:bg-[var(--theme-accent)] hover:text-[var(--theme-accent-text)] whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-accent)]/40 bg-[var(--theme-surface)] px-3.5 py-1.5 text-xs font-semibold text-[var(--theme-accent)] transition-colors hover:bg-[var(--theme-accent)] hover:text-[var(--theme-accent-text)] whitespace-nowrap md:text-sm"
             >
-              <Images className="h-3.5 w-3.5" />
+              <Images className="h-4 w-4" />
               <span>See Gallery</span>
             </button>
           </div>
 
           <ol
-            className="grid w-full flex-1 gap-2 md:min-h-0 md:max-h-[430px] md:grid-rows-5 md:gap-2.5"
+            className="grid w-full grid-cols-1 gap-2.5 portrait:flex-1 portrait:grid-rows-5 landscape:flex-none landscape:grid-cols-5 landscape:gap-3 md:landscape:gap-4 lg:landscape:gap-5"
             aria-label="Photo booth instructions"
           >
             {settings.instructions.map((step) => (
               <li
                 key={step.number}
-                className="flex items-center gap-3.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-2.5 shadow-[0_6px_18px_-14px_rgba(0,0,0,0.22)] md:gap-5 md:px-6 md:py-3"
+                className="relative flex flex-row items-center gap-4 overflow-hidden rounded-2xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-5 py-3 shadow-[0_8px_24px_-16px_rgba(0,0,0,0.22)] landscape:min-h-[190px] landscape:flex-col landscape:items-start landscape:justify-between landscape:gap-4 landscape:p-5 md:landscape:min-h-[220px] md:landscape:p-6 lg:landscape:min-h-[250px] lg:landscape:p-7"
               >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--theme-accent)] font-mono text-base font-bold text-[var(--theme-accent-text)] tabular-nums md:h-11 md:w-11 md:text-xl">
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-0 hidden h-1.5 bg-[var(--theme-accent)]/85 landscape:block"
+                />
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--theme-accent)] font-mono text-lg font-bold text-[var(--theme-accent-text)] tabular-nums sm:h-11 sm:w-11 landscape:h-11 landscape:w-11 lg:landscape:h-14 lg:landscape:w-14 landscape:text-xl lg:landscape:text-2xl">
                   {step.number}
                 </span>
                 <div className="min-w-0">
-                  <h3 className="font-sans text-base font-bold leading-tight text-[var(--theme-ink)] md:text-lg">
+                  <h3 className="font-sans text-base font-bold leading-tight text-[var(--theme-ink)] sm:text-lg landscape:text-base md:landscape:text-lg lg:landscape:text-xl">
                     {step.title}
                   </h3>
-                  <p className="mt-0.5 text-xs leading-snug text-[var(--theme-ink-muted)] md:text-sm">
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--theme-ink-muted)] sm:text-sm landscape:mt-1.5 landscape:text-xs md:landscape:text-sm lg:landscape:text-[15px]">
                     {step.description}
                   </p>
                 </div>
@@ -258,79 +277,16 @@ export function WelcomePage({
           </ol>
         </section>
 
-        {/* Centered prominent START button + directly editable photo strip footer line */}
-        <div className="flex w-full shrink-0 flex-col items-center gap-2">
+        {/* Centered prominent START button */}
+        <div className="flex w-full shrink-0 flex-col items-center">
           <button
             type="button"
             onClick={onStart}
-            className="group inline-flex min-h-[54px] w-full max-w-sm items-center justify-center gap-3 rounded-xl bg-[var(--theme-accent)] px-10 py-3 text-lg font-bold tracking-wide text-[var(--theme-accent-text)] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.35)] transition-all duration-150 hover:bg-[var(--theme-accent-hover)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] md:min-h-[60px] md:text-xl"
+            className="group inline-flex min-h-[56px] w-full max-w-md items-center justify-center gap-3 rounded-xl bg-[var(--theme-accent)] px-12 py-3.5 text-lg font-bold tracking-wide text-[var(--theme-accent-text)] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.35)] transition-all duration-150 hover:bg-[var(--theme-accent-hover)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-accent)] md:min-h-[64px] md:text-xl"
           >
             <span>START</span>
             <ArrowRight className="h-5 w-5 transition-transform duration-150 group-hover:translate-x-1 md:h-6 md:w-6" />
           </button>
-
-          {editingFooterInline ? (
-            <div className="flex w-full max-w-md flex-col gap-1.5 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-2.5 shadow-sm">
-              <textarea
-                rows={2}
-                maxLength={240}
-                value={inlineFooterDraft}
-                onChange={(e) => setInlineFooterDraft(e.target.value)}
-                placeholder="Strip footer text (one per line)..."
-                aria-label="Edit photo strip footer"
-                className="w-full rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2.5 py-1.5 text-xs text-[var(--theme-ink)] focus:border-[var(--theme-accent)] focus:outline-none"
-              />
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setInlineFooterDraft((prev) => (prev ? `${prev}\n` : ''))
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--theme-ink)]"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Add Line</span>
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setEditingFooterInline(false)}
-                    className="rounded-md px-2.5 py-1 text-[11px] font-semibold text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveInlineFooter}
-                    className="rounded-md bg-[var(--theme-accent)] px-3 py-1 text-[11px] font-semibold text-[var(--theme-accent-text)] hover:bg-[var(--theme-accent-hover)]"
-                  >
-                    Save Footer
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-center gap-2 text-center text-[11px] text-[var(--theme-ink-muted)] md:text-xs">
-              <span>
-                {footerLines.length > 0
-                  ? footerLines.join(' · ')
-                  : isGuest && !userEmail
-                    ? 'Guest mode · Database photos removed after 7 days'
-                    : 'Instant print & sendable MP4 video keepsakes'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setInlineFooterDraft(footerText);
-                  setEditingFooterInline(true);
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--theme-ink-muted)] transition-colors hover:border-[var(--theme-ink)] hover:text-[var(--theme-ink)]"
-              >
-                <Pencil className="h-2.5 w-2.5" />
-                <span>Edit Footer</span>
-              </button>
-            </div>
-          )}
         </div>
       </main>
 
