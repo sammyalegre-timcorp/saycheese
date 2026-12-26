@@ -1,10 +1,6 @@
 import {ExternalLink} from 'lucide-react';
 import {useMemo, useState} from 'react';
 import {
-  resetFirestoreUsageEstimate,
-  type FirestoreUsageSnapshot,
-} from '../lib/firestoreUsageMeter.ts';
-import {
   BYTES_PER_GB,
   calculateR2MonthlyCost,
   formatStorageGb,
@@ -30,7 +26,6 @@ const AVG_CLASS_B_PER_SESSION = 12; // QR scan views + admin thumbnail checks + 
 
 interface MonthlyUsagePanelProps {
   r2Usage: R2MonthlyUsageSnapshot;
-  firestoreUsage: FirestoreUsageSnapshot;
   dbSource?: 'r2' | 'firestore' | 'mixed' | 'cache' | null;
   r2Connected?: boolean;
   cachedAt?: string;
@@ -59,7 +54,6 @@ function pickCostScale(cost: number): number {
 
 export function MonthlyUsagePanel({
   r2Usage,
-  firestoreUsage,
   dbSource,
   r2Connected,
   cachedAt,
@@ -111,25 +105,14 @@ export function MonthlyUsagePanel({
   const costScale = pickCostScale(cost.totalCost);
   const costBarPct = Math.min(100, Math.round((cost.totalCost / costScale) * 100));
 
-  const fsReadPct = Math.min(
-    100,
-    Math.round((firestoreUsage.readUnits / firestoreUsage.readLimit) * 100)
-  );
-  const fsWritePct = Math.min(
-    100,
-    Math.round((firestoreUsage.writeUnits / firestoreUsage.writeLimit) * 100)
-  );
-
   const sourceNote =
-    dbSource === 'r2'
-      ? 'Reading live from Cloudflare R2 (0 Firestore reads)'
-      : dbSource === 'mixed'
-        ? 'Cloudflare R2 + Firestore synced'
-        : dbSource === 'cache' && cachedAt
-          ? `Showing cached list from ${new Date(cachedAt).toLocaleString()}`
-          : r2Connected
-            ? 'Cloudflare R2 connected'
-            : 'R2 keys not added yet — showing estimate';
+    dbSource === 'r2' && r2Connected
+      ? 'Live from Cloudflare R2'
+      : dbSource === 'cache' && cachedAt
+        ? `Cached list from ${new Date(cachedAt).toLocaleString()}`
+        : r2Connected
+          ? 'Cloudflare R2 connected'
+          : 'Cloudflare R2 not connected yet';
 
   return (
     <div className="space-y-3 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-3.5">
@@ -154,7 +137,6 @@ export function MonthlyUsagePanel({
             type="button"
             onClick={() => {
               resetR2MonthlyOpsEstimate();
-              resetFirestoreUsageEstimate();
             }}
             className="text-[var(--theme-ink-muted)] underline-offset-2 hover:text-[var(--theme-ink)] hover:underline"
           >
@@ -318,28 +300,6 @@ export function MonthlyUsagePanel({
             </>
           )}
         </p>
-      </div>
-
-      {/* Compact secondary row: Firestore daily index quota */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--theme-hairline)] pt-2 text-[11px] tabular-nums text-[var(--theme-ink-muted)]">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-medium text-[var(--theme-ink)]">Firestore daily index (resets midnight PT):</span>
-          <span className={getTextColor(fsReadPct)}>
-            Reads {firestoreUsage.readUnits.toLocaleString()} / {firestoreUsage.readLimit.toLocaleString()} ({fsReadPct}%)
-          </span>
-          <span className={getTextColor(fsWritePct)}>
-            Writes {firestoreUsage.writeUnits.toLocaleString()} / {firestoreUsage.writeLimit.toLocaleString()} ({fsWritePct}%)
-          </span>
-        </div>
-        <a
-          href="https://console.firebase.google.com/project/bold-willow-z0z9n/firestore/databases/ai-studio-snapboothexpress-5b297740-7713-49bb-b537-6b1afb81c2cc/usage"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 font-medium text-[var(--theme-accent)] hover:underline"
-        >
-          <span>Firebase usage</span>
-          <ExternalLink className="h-3 w-3" />
-        </a>
       </div>
     </div>
   );

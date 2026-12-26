@@ -342,3 +342,33 @@ export async function fetchAdminSessionsFromR2(
     return null;
   }
 }
+
+/**
+ * Admin-only: Permanently deletes all objects inside a session's R2 folder.
+ */
+export async function deleteAdminSessionFromR2(
+  idToken: string,
+  deviceId: string,
+  sessionId: string
+): Promise<{ok: boolean; deletedCount?: number; error?: string}> {
+  if (!idToken) return {ok: false, error: 'Missing admin sign-in token.'};
+  try {
+    const params = new URLSearchParams({deviceId, sessionId});
+    const res = await fetch(`/api/r2/admin/session?${params.toString()}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) {
+      const data = isJsonResponse(res) ? ((await res.json()) as {error?: string}) : null;
+      return {ok: false, error: data?.error || 'Could not delete session from Cloudflare R2.'};
+    }
+    const data = isJsonResponse(res)
+      ? ((await res.json()) as {ok?: boolean; deletedCount?: number})
+      : {ok: true};
+    return {ok: true, deletedCount: data.deletedCount};
+  } catch {
+    return {ok: false, error: 'Network error while deleting from Cloudflare R2.'};
+  }
+}

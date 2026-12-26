@@ -42,6 +42,7 @@ import {
 } from './firestoreUsageMeter.ts';
 import {renderVideoStrip} from './videoStripRenderer.ts';
 import {
+  deleteAdminSessionFromR2,
   fetchAdminSessionsFromR2,
   saveSessionMetaToR2,
   uploadMediaToR2,
@@ -1545,10 +1546,9 @@ function r2MetaToBoothSession(m: R2AdminSessionRecord): BoothSession {
 }
 
 /**
- * Admin-only: Lists ALL device folders & sessions across Cloudflare R2 (when configured) and Firestore.
- * - Reads directly from R2 first so Admin keeps working with ZERO Firestore reads even during a 429 limit.
- * - Falls back to local Admin cache so previously loaded sessions never vanish if Firestore hits its daily cap.
- * - Never downloads or autoplays videos on page load (photo strip thumbnails only).
+ * Admin-only: Lists ALL device folders & sessions directly from Cloudflare R2 ONLY (0 Firestore reads).
+ * Falls back to the last local Admin cache only if R2 cannot be reached.
+ * Never downloads or autoplays videos on page load (photo strip URLs only).
  */
 export async function listAllDevicesAndSessionsForAdmin(options?: {
   includeLocalSync?: boolean;
@@ -1562,217 +1562,65 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
   cachedAt?: string;
   r2Connected?: boolean;
 }> {
-  const devicesById = new Map<string, DeviceFolderSummary>();
-  const allSessions: BoothSession[] = [];
-  const seenKeys = new Set<string>();
-  let quotaExceeded = false;
-  let loadError = '';
-  let gotR2 = false;
-  let gotFirestore = false;
-
-  // 1. Try Cloudflare R2 FIRST (0 Firestore reads + exact bucket storage metrics!)
   try {
     const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-    if (idToken) {
-      const r2Res = await fetchAdminSessionsFromR2(idToken, {
-        forceRefresh: options?.forceRefresh,
-      });
-      if (r2Res?.configured) {
-        gotR2 = true;
-        applyActualR2UsageFromBucket(r2Res.usage);
-        for (const d of r2Res.devices) {
-          devicesById.set(d.deviceId, d);
-        }
-        for (const m of r2Res.sessions) {
-          const parsed = r2MetaToBoothSession(m);
-          const key = `${parsed.deviceId}:${parsed.id}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            allSessions.push(parsed);
-          }
-        }
-      }
+    if (!idToken) {
+      return {
+        devices: [],
+        sessions: [],
+        r2Connected: false,
+        source: 'r2',
+        error: 'Please sign in with your admin Google account to view sessions.',
+      };
+    }
+
+    const r2Res = await fetchAdminSessionsFromR2(idToken, {
+      forceRefresh: options?.forceRefresh,
+    });
+
+    if (r2Res?.configured) {
+      applyActualR2UsageFromBucket(r2Res.usage);
+      const devices = [...r2Res.devices].sort((a, b) =>
+        a.lastSeenAt < b.lastSeenAt ? 1 : -1
+      );
+      const sessions = r2Res.sessions
+        .map((m) => r2MetaToBoothSession(m))
+        .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+
+      writeAdminLocalCache(devices, sessions, 'r2');
+
+      return {
+        devices,
+        sessions,
+        r2Connected: true,
+        source: 'r2',
+      };
     }
   } catch (err) {
     console.warn('Could not list R2 admin index:', err);
   }
 
-  // Only run local offline-queue sync when requested (initial load / reconnect)
-  if (options?.includeLocalSync) {
-    await syncPendingLocalSessionsToFirestore().catch(() => 0);
-  }
-
-  // 2. Also query Firestore to include any older Firestore-only sessions (never blocks R2 results!)
-  try {
-    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(200)));
-    recordFirestoreUsage({reads: Math.max(1, devSnap.size)});
-    gotFirestore = true;
-    await Promise.all(
-      devSnap.docs.map(async (d) => {
-        const data = d.data();
-        const devId = d.id;
-        const lastSeen =
-          data.lastSeenAt instanceof Timestamp
-            ? data.lastSeenAt.toDate().toISOString()
-            : typeof data.lastSeenAt === 'string'
-              ? data.lastSeenAt
-              : new Date().toISOString();
-
-        let devSessionCount = 0;
-        try {
-          const sSnap = await getDocs(
-            query(collection(db, DEVICES_COLLECTION, devId, 'sessions'), limit(200))
-          );
-          recordFirestoreUsage({reads: Math.max(1, sSnap.size)});
-          devSessionCount = sSnap.size;
-          for (const sd of sSnap.docs) {
-            const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, devId);
-            const key = `${devId}:${parsed.id}`;
-            if (!seenKeys.has(key)) {
-              seenKeys.add(key);
-              allSessions.push(parsed);
-            }
-          }
-        } catch (err) {
-          if (isQuotaExceededError(err)) {
-            quotaExceeded = true;
-            markFirestoreQuotaHit('reads');
-          } else if (!loadError) {
-            loadError = err instanceof Error ? err.message : 'Could not read sessions.';
-          }
-          console.warn(`Could not read sessions for device ${devId}:`, err);
-        }
-
-        const existingDev = devicesById.get(devId);
-        if (!existingDev) {
-          devicesById.set(devId, {
-            deviceId: devId,
-            label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
-            sessionCount: devSessionCount,
-            lastSeenAt: lastSeen,
-          });
-        } else {
-          existingDev.sessionCount = Math.max(existingDev.sessionCount, devSessionCount);
-          if (lastSeen > existingDev.lastSeenAt) existingDev.lastSeenAt = lastSeen;
-        }
-      })
-    );
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      quotaExceeded = true;
-      markFirestoreQuotaHit('reads');
-    } else {
-      loadError = err instanceof Error ? err.message : 'Could not load device folders.';
-    }
-    console.warn('Could not list devices for admin:', err);
-  }
-
-  // Also include legacy top-level /sessions (firestore.rules caps list limit at 100)
-  if (!quotaExceeded) {
-    try {
-      const legacySnap = await getDocs(
-        query(collection(db, LEGACY_SESSIONS_COLLECTION), limit(100))
-      );
-      recordFirestoreUsage({reads: Math.max(1, legacySnap.size)});
-      if (legacySnap.size > 0) {
-        devicesById.set('legacy', {
-          deviceId: 'legacy',
-          label: 'Earlier Booth Sessions',
-          sessionCount: legacySnap.size,
-          lastSeenAt: new Date().toISOString(),
-        });
-        for (const d of legacySnap.docs) {
-          const parsed = docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy');
-          const key = `legacy:${parsed.id}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            allSessions.push(parsed);
-          }
-        }
-      }
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        quotaExceeded = true;
-        markFirestoreQuotaHit('reads');
-      }
-    }
-  }
-
-  const devices = Array.from(devicesById.values()).sort((a, b) =>
-    a.lastSeenAt < b.lastSeenAt ? 1 : -1
-  );
-
-  const sorted = allSessions.sort((a, b) => {
-    const ta = Date.parse(a.createdAt) || 0;
-    const tb = Date.parse(b.createdAt) || 0;
-    return tb - ta;
-  });
-
-  // If Firestore hit quota AND R2 wasn't connected (so nothing live loaded), fall back to cached Admin list!
-  if (quotaExceeded && sorted.length === 0) {
-    const cached = readAdminLocalCache();
-    if (cached && cached.sessions.length > 0) {
-      return {
-        devices: cached.devices,
-        sessions: cached.sessions,
-        quotaExceeded: true,
-        r2Connected: gotR2,
-        source: 'cache',
-        cachedAt: cached.cachedAt,
-        error:
-          'Showing your last cached session list because the free daily Firestore read limit was reached. Add your 5 R2 keys to browse live without Firestore limits.',
-      };
-    }
+  // Fallback to last cached R2 list if temporarily unreachable
+  const cached = readAdminLocalCache();
+  if (cached && cached.sessions.length > 0) {
     return {
-      devices,
-      sessions: sorted,
-      quotaExceeded: true,
-      r2Connected: gotR2,
-      source: 'firestore',
+      devices: cached.devices,
+      sessions: cached.sessions,
+      r2Connected: false,
+      source: 'cache',
+      cachedAt: cached.cachedAt,
       error:
-        'Your sessions are safe — the free daily Firestore read limit was reached. Data will reappear when quota resets at midnight Pacific.',
+        'Could not reach Cloudflare R2 right now — showing your last cached session list. Verify your 5 R2 keys and tap Refresh.',
     };
   }
 
-  // Hydrate photo thumbnails in parallel chunks — R2 URLs return immediately (0 reads), cached entries 0 reads
-  const hydrated: BoothSession[] = [];
-  if (quotaExceeded) {
-    // Skip Firestore thumbnail reads during 429, keep all R2 sessions + thumbnails untouched!
-    hydrated.push(...sorted);
-  } else {
-    const toHydrate = sorted.slice(0, 120);
-    const rest = sorted.slice(120);
-    const CHUNK = 12;
-    for (let i = 0; i < toHydrate.length; i += CHUNK) {
-      const batch = toHydrate.slice(i, i + CHUNK);
-      const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
-      hydrated.push(...done);
-    }
-    hydrated.push(...rest);
-  }
-
-  const finalSource: 'r2' | 'firestore' | 'mixed' =
-    gotR2 && gotFirestore && !quotaExceeded ? 'mixed' : gotR2 ? 'r2' : 'firestore';
-
-  if (hydrated.length > 0) {
-    writeAdminLocalCache(devices, hydrated, finalSource);
-  }
-
   return {
-    devices,
-    sessions: hydrated,
-    r2Connected: gotR2,
-    source: finalSource,
-    ...(quotaExceeded
-      ? {
-          quotaExceeded: true,
-          error: gotR2
-            ? 'Showing live Cloudflare R2 sessions. Older Firestore-only sessions will reappear after midnight Pacific.'
-            : 'Your sessions are safe — the free daily Firestore read limit was reached. Data will reappear when quota resets at midnight Pacific.',
-        }
-      : loadError
-        ? {error: loadError}
-        : {}),
+    devices: [],
+    sessions: [],
+    r2Connected: false,
+    source: 'r2',
+    error:
+      'Cloudflare R2 is not connected yet. Check that your 5 R2 keys are saved and redeployed, then tap Refresh.',
   };
 }
 
@@ -1782,7 +1630,7 @@ export async function softDeleteFirestoreSession(
 ): Promise<void> {
   const deletedAt = new Date().toISOString();
   if (deviceId && deviceId !== 'legacy') {
-    void saveSessionMetaToR2({
+    const ok = await saveSessionMetaToR2({
       id: sessionId,
       deviceId,
       partial: true,
@@ -1797,19 +1645,16 @@ export async function softDeleteFirestoreSession(
       selectedIndices: [],
       photoCount: 0,
       videoCount: 0,
-    }).then((ok) => {
-      if (ok) recordR2Operation({classA: 1, classB: 1});
     });
+    if (ok) {
+      recordR2Operation({classA: 1, classB: 1});
+    }
   }
   const ref = getSessionDocRef(sessionId, deviceId);
-  try {
-    await updateDoc(ref, {
-      deletedAt,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, ref.path);
-  }
+  await updateDoc(ref, {
+    deletedAt,
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
 }
 
 export async function recoverFirestoreSession(
@@ -1817,7 +1662,7 @@ export async function recoverFirestoreSession(
   deviceId?: string
 ): Promise<void> {
   if (deviceId && deviceId !== 'legacy') {
-    void saveSessionMetaToR2({
+    const ok = await saveSessionMetaToR2({
       id: sessionId,
       deviceId,
       partial: true,
@@ -1833,20 +1678,34 @@ export async function recoverFirestoreSession(
       selectedIndices: [],
       photoCount: 0,
       videoCount: 0,
-    }).then((ok) => {
-      if (ok) recordR2Operation({classA: 1, classB: 1});
     });
+    if (ok) {
+      recordR2Operation({classA: 1, classB: 1});
+    }
   }
   const ref = getSessionDocRef(sessionId, deviceId);
-  try {
-    await updateDoc(ref, {
-      deletedAt: '',
-      expiresAt: '',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, ref.path);
+  await updateDoc(ref, {
+    deletedAt: '',
+    expiresAt: '',
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+}
+
+export async function deleteAdminSessionFromCloud(
+  sessionId: string,
+  deviceId?: string
+): Promise<{ok: boolean; error?: string}> {
+  const effectiveDeviceId = deviceId && deviceId !== 'legacy' ? deviceId : 'legacy-booth';
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!idToken) {
+    return {ok: false, error: 'Please sign in with your admin Google account.'};
   }
+  const res = await deleteAdminSessionFromR2(idToken, effectiveDeviceId, sessionId);
+  if (!res.ok) {
+    return {ok: false, error: res.error || 'Could not delete session from Cloudflare R2.'};
+  }
+  recordR2Operation({classA: 1, classB: 1});
+  return {ok: true};
 }
 
 export async function deleteFirestoreSession(
@@ -1875,6 +1734,310 @@ export async function deleteFirestoreSession(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, ref.path);
   }
+}
+
+export interface R2MigrationResult {
+  totalFound: number;
+  copied: number;
+  skipped: number;
+  failed: number;
+  quotaExceeded: boolean;
+  message: string;
+}
+
+async function resolveAssetBlob(
+  asset: FirestoreAssetDoc,
+  assetRef: ReturnType<typeof doc>
+): Promise<{blob: Blob; mimeType: string} | null> {
+  const fallbackMime = asset.mimeType || (asset.kind.includes('video') ? 'video/mp4' : 'image/jpeg');
+  if (asset.dataUrl && asset.dataUrl.startsWith('data:')) {
+    try {
+      const resp = await fetch(asset.dataUrl);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (blob.size > 0) return {blob, mimeType: blob.type || fallbackMime};
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (typeof asset.chunkCount === 'number' && asset.chunkCount > 0) {
+    const blobUrl = await loadChunkedAssetBlobUrl(assetRef, asset.chunkCount, fallbackMime);
+    if (blobUrl) {
+      try {
+        const resp = await fetch(blobUrl);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob.size > 0) return {blob, mimeType: blob.type || fallbackMime};
+        }
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * One-time safe migration: copies older Firestore-only sessions (metadata + photos + videos)
+ * into Cloudflare R2 without deleting anything from Firestore. Skips sessions already in R2.
+ */
+export async function migrateFirestoreSessionsToR2(
+  onProgress?: (status: string) => void
+): Promise<R2MigrationResult> {
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!idToken) {
+    return {
+      totalFound: 0,
+      copied: 0,
+      skipped: 0,
+      failed: 0,
+      quotaExceeded: false,
+      message: 'Please sign in with your admin Google account first.',
+    };
+  }
+
+  onProgress?.('Checking sessions already in Cloudflare R2...');
+  const r2Current = await fetchAdminSessionsFromR2(idToken, {forceRefresh: true});
+  if (!r2Current?.configured) {
+    return {
+      totalFound: 0,
+      copied: 0,
+      skipped: 0,
+      failed: 0,
+      quotaExceeded: false,
+      message: 'Cloudflare R2 is not connected yet. Add your 5 R2 keys first and try again.',
+    };
+  }
+
+  const existingKeys = new Set<string>(
+    r2Current.sessions.map((s) => `${s.deviceId}:${s.id}`)
+  );
+
+  onProgress?.('Reading old session list from Firestore...');
+  const pending: Array<{
+    session: BoothSession;
+    r2DeviceId: string;
+    fsDeviceId?: string;
+    deviceLabel: string;
+    isLegacy: boolean;
+  }> = [];
+
+  try {
+    const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(200)));
+    for (const d of devSnap.docs) {
+      const devData = d.data();
+      const devLabel =
+        typeof devData.label === 'string' && devData.label.trim() ? devData.label.trim() : d.id;
+      const sSnap = await getDocs(
+        query(collection(db, DEVICES_COLLECTION, d.id, 'sessions'), limit(200))
+      );
+      for (const sd of sSnap.docs) {
+        const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, d.id);
+        pending.push({
+          session: parsed,
+          r2DeviceId: d.id,
+          fsDeviceId: d.id,
+          deviceLabel: devLabel,
+          isLegacy: false,
+        });
+      }
+    }
+
+    const legacySnap = await getDocs(
+      query(collection(db, LEGACY_SESSIONS_COLLECTION), limit(100))
+    );
+    for (const ld of legacySnap.docs) {
+      const parsed = docToBoothSession(ld.data() as FirestoreSessionDoc, 'legacy');
+      pending.push({
+        session: parsed,
+        r2DeviceId: 'legacy-booth',
+        fsDeviceId: undefined,
+        deviceLabel: 'Earlier Booth Sessions',
+        isLegacy: true,
+      });
+    }
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      markFirestoreQuotaHit('reads');
+      return {
+        totalFound: 0,
+        copied: 0,
+        skipped: 0,
+        failed: 0,
+        quotaExceeded: true,
+        message:
+          'Firestore hit its free daily read limit right now. Try clicking this button again after midnight Pacific to copy your older sessions into R2.',
+      };
+    }
+    return {
+      totalFound: 0,
+      copied: 0,
+      skipped: 0,
+      failed: 0,
+      quotaExceeded: false,
+      message:
+        err instanceof Error
+          ? `Could not read old Firestore sessions: ${err.message}`
+          : 'Could not read old Firestore sessions.',
+    };
+  }
+
+  let copied = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (let i = 0; i < pending.length; i++) {
+    const entry = pending[i];
+    const s = entry.session;
+    const key = `${entry.r2DeviceId}:${s.id}`;
+    if (existingKeys.has(key)) {
+      skipped++;
+      continue;
+    }
+
+    onProgress?.(`Copying ${i + 1} of ${pending.length} (${s.eventTitle || s.id})...`);
+    try {
+      let finalPhotoUrl = s.finalPhoto?.url?.startsWith('http') ? s.finalPhoto.url : '';
+      let finalPhotoDownloadUrl = s.finalPhoto?.downloadUrl?.startsWith('http')
+        ? s.finalPhoto.downloadUrl
+        : finalPhotoUrl;
+      let finalVideoUrl = s.finalVideo?.url?.startsWith('http') ? s.finalVideo.url : '';
+      let finalVideoDownloadUrl = s.finalVideo?.downloadUrl?.startsWith('http')
+        ? s.finalVideo.downloadUrl
+        : finalVideoUrl;
+      let finalVideoMimeType = s.finalVideo?.mimeType;
+      let finalVideoSize = s.finalVideo?.size || 0;
+      let finalVideoDurationMs = s.finalVideo?.durationMs;
+
+      const assetsSnap = await getDocs(
+        query(getSessionAssetsCollectionRef(s.id, entry.fsDeviceId), limit(25))
+      );
+
+      for (const ad of assetsSnap.docs) {
+        const asset = ad.data() as FirestoreAssetDoc;
+        if (!asset) continue;
+        if (asset.kind === 'final' && finalPhotoUrl) continue;
+        if (asset.kind === 'final-video' && finalVideoUrl) continue;
+
+        const resolved = await resolveAssetBlob(asset, ad.ref);
+        if (!resolved) continue;
+
+        const ext = resolved.mimeType.includes('png')
+          ? 'png'
+          : resolved.mimeType.includes('webp')
+            ? 'webp'
+            : resolved.mimeType.includes('webm')
+              ? 'webm'
+              : resolved.mimeType.includes('quicktime')
+                ? 'mov'
+                : asset.kind.includes('video')
+                  ? 'mp4'
+                  : 'jpg';
+        const fallbackName =
+          asset.kind === 'final'
+            ? `final.${ext}`
+            : asset.kind === 'final-video'
+              ? `final-video.${ext}`
+              : `${asset.kind}-${asset.index}.${ext}`;
+
+        const uploaded = await uploadMediaToR2({
+          deviceId: entry.r2DeviceId,
+          sessionId: s.id,
+          kind: asset.kind,
+          index: asset.index,
+          filename: asset.filename || fallbackName,
+          blob: resolved.blob,
+          durationMs: asset.durationMs,
+        });
+
+        if (uploaded?.url) {
+          recordR2Operation({classA: 1, addedStorageBytes: uploaded.size || resolved.blob.size});
+          if (asset.kind === 'final') {
+            finalPhotoUrl = uploaded.url;
+            finalPhotoDownloadUrl = uploaded.downloadUrl;
+          } else if (asset.kind === 'final-video') {
+            finalVideoUrl = uploaded.url;
+            finalVideoDownloadUrl = uploaded.downloadUrl;
+            finalVideoMimeType = uploaded.mimeType;
+            finalVideoSize = uploaded.size;
+            finalVideoDurationMs = uploaded.durationMs ?? asset.durationMs;
+          }
+        }
+      }
+
+      const savedMeta = await saveSessionMetaToR2({
+        id: s.id,
+        deviceId: entry.r2DeviceId,
+        deviceLabel: entry.deviceLabel,
+        ownerUid: s.ownerUid || '',
+        ownerEmail: s.ownerEmail || '',
+        isGuest: s.isGuest,
+        expiresAt: s.expiresAt || null,
+        deletedAt: s.deletedAt || null,
+        createdAt: s.createdAt,
+        updatedAt: new Date().toISOString(),
+        eventTitle: s.eventTitle || 'Event Photo Booth',
+        layoutFooterText: s.layoutFooterText || '',
+        layoutId: s.layoutId,
+        filterId: s.filterId,
+        faceFilterId: s.faceFilterId || 'none',
+        borderColorId: s.borderColorId,
+        stripFont: s.stripFont,
+        stripFontSize: s.stripFontSize,
+        stripBold: s.stripBold,
+        stripItalic: s.stripItalic,
+        stripUnderline: s.stripUnderline,
+        selectedIndices: s.selectedIndices || [],
+        photoCount: s.photos?.length || (finalPhotoUrl ? 1 : 0),
+        videoCount: s.videos?.length || (finalVideoUrl ? 1 : 0),
+        shareUrl: s.shareUrl || buildSessionShareUrl(s.id, entry.isLegacy ? undefined : entry.r2DeviceId),
+        finalPhotoUrl,
+        finalPhotoDownloadUrl,
+        finalVideoUrl,
+        finalVideoDownloadUrl,
+        finalVideoMimeType,
+        finalVideoSize,
+        finalVideoDurationMs,
+      });
+
+      if (savedMeta) {
+        recordR2Operation({classA: 1, classB: 1});
+        copied++;
+      } else {
+        failed++;
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaHit('reads');
+        return {
+          totalFound: pending.length,
+          copied,
+          skipped,
+          failed,
+          quotaExceeded: true,
+          message: `Copied ${copied} session(s) before Firestore's daily read limit hit. Tap the button again after midnight Pacific to copy the rest.`,
+        };
+      }
+      failed++;
+      console.warn(`Could not migrate session ${s.id}:`, err);
+    }
+  }
+
+  const parts = [`Copied ${copied} session(s) to R2`];
+  if (skipped > 0) parts.push(`${skipped} already in R2`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  return {
+    totalFound: pending.length,
+    copied,
+    skipped,
+    failed,
+    quotaExceeded: false,
+    message:
+      pending.length === 0
+        ? 'No old Firestore sessions found.'
+        : `Done! ${parts.join(', ')}.`,
+  };
 }
 
 export async function loadSettingsFromFirestore(): Promise<BoothSettings | null> {

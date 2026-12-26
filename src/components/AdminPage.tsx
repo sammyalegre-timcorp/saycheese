@@ -35,22 +35,17 @@ import {
 } from '../lib/api.ts';
 import {auth} from '../lib/firebase.ts';
 import {
-  deleteFirestoreSession,
+  deleteAdminSessionFromCloud,
   invalidatePreviewThumbCache,
   listAllDevicesAndSessionsForAdmin,
   loadSessionFromFirestore,
+  migrateFirestoreSessionsToR2,
   recoverFirestoreSession,
   saveSessionMediaCloud,
   softDeleteFirestoreSession,
-  subscribeAdminDeviceChanges,
   type DeviceFolderSummary,
 } from '../lib/firebaseSessions.ts';
 import {downloadSessionsZip, type ZipFolderMode} from '../lib/batchDownload.ts';
-import {
-  getFirestoreUsageSnapshot,
-  USAGE_UPDATED_EVENT,
-  type FirestoreUsageSnapshot,
-} from '../lib/firestoreUsageMeter.ts';
 import {
   getR2MonthlyUsageSnapshot,
   R2_USAGE_UPDATED_EVENT,
@@ -145,16 +140,14 @@ export function AdminPage({
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dbError, setDbError] = useState('');
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [dbSource, setDbSource] = useState<'r2' | 'firestore' | 'mixed' | 'cache' | null>(null);
   const [r2Connected, setR2Connected] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | undefined>(undefined);
-  const [usageSnap, setUsageSnap] = useState<FirestoreUsageSnapshot>(() =>
-    getFirestoreUsageSnapshot()
-  );
   const [r2UsageSnap, setR2UsageSnap] = useState<R2MonthlyUsageSnapshot>(() =>
     getR2MonthlyUsageSnapshot()
   );
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationStatus, setMigrationStatus] = useState('');
   const [selectedDevice, setSelectedDevice] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [eventTitleFilter, setEventTitleFilter] = useState('all');
@@ -200,14 +193,11 @@ export function AdminPage({
 
   useEffect(() => {
     const refresh = () => {
-      setUsageSnap(getFirestoreUsageSnapshot());
       setR2UsageSnap(getR2MonthlyUsageSnapshot());
     };
-    window.addEventListener(USAGE_UPDATED_EVENT, refresh);
     window.addEventListener(R2_USAGE_UPDATED_EVENT, refresh);
     window.addEventListener('storage', refresh);
     return () => {
-      window.removeEventListener(USAGE_UPDATED_EVENT, refresh);
       window.removeEventListener(R2_USAGE_UPDATED_EVENT, refresh);
       window.removeEventListener('storage', refresh);
     };
@@ -239,18 +229,16 @@ export function AdminPage({
           devices: devList,
           sessions: sessList,
           error: fetchError,
-          quotaExceeded: hitQuota,
           source,
           r2Connected: isR2,
           cachedAt: nextCachedAt,
         } = await listAllDevicesAndSessionsForAdmin(options);
         if (seq !== loadSeqRef.current) return;
-        setQuotaExceeded(Boolean(hitQuota));
         setDbSource(source || null);
         setR2Connected(Boolean(isR2));
         setCachedAt(nextCachedAt);
         setDbError(fetchError || '');
-        if (!hitQuota || sessList.length > 0) {
+        if (isR2 || sessList.length > 0) {
           setDevices(devList);
           setSessions(sessList);
         }
@@ -258,7 +246,7 @@ export function AdminPage({
         lastFetchedAtRef.current = Date.now();
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
-        setDbError(err instanceof Error ? err.message : 'Could not load sessions from Firestore.');
+        setDbError(err instanceof Error ? err.message : 'Could not load sessions from Cloudflare R2.');
       } finally {
         isFetchingRef.current = false;
         if (seq === loadSeqRef.current) {
@@ -282,44 +270,29 @@ export function AdminPage({
     void loadDatabase(false, {includeLocalSync: true});
   }, [isAdmin, loadSettings, loadDatabase]);
 
-  // Listen to lightweight /devices metadata for live updates when any device saves a new session
+  // Lightweight R2 refresh when returning to the Admin tab (0 Firestore reads)
   useEffect(() => {
-    if (!isAdmin || tab !== 'sessions' || quotaExceeded) return;
-    let debounceTimer: number | null = null;
-    const triggerDebouncedRefresh = (includeLocalSync = false) => {
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-      debounceTimer = window.setTimeout(() => {
-        debounceTimer = null;
-        void loadDatabase(true, {includeLocalSync});
-      }, 4000);
-    };
-
-    const unsub = subscribeAdminDeviceChanges(() => {
-      triggerDebouncedRefresh(false);
-    });
+    if (!isAdmin || tab !== 'sessions') return;
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState !== 'visible') return;
-      // Avoid burning read units on quick tab switches (5 min cooldown)
-      if (Date.now() - lastFetchedAtRef.current >= 300_000) {
-        void loadDatabase(true, {includeLocalSync: false});
+      if (Date.now() - lastFetchedAtRef.current >= 60_000) {
+        void loadDatabase(true, {forceRefresh: false});
       }
     };
 
     const handleOnline = () => {
-      void loadDatabase(true, {includeLocalSync: true});
+      void loadDatabase(true, {forceRefresh: true});
     };
 
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('online', handleOnline);
 
     return () => {
-      unsub();
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [isAdmin, tab, quotaExceeded, loadDatabase]);
+  }, [isAdmin, tab, loadDatabase]);
 
   const handleAdminSignIn = async () => {
     setAuthError('');
@@ -454,6 +427,27 @@ export function AdminPage({
     setTimeout(() => setBatchProgress(''), 4000);
   };
 
+  const handleCopyOldSessionsToR2 = async () => {
+    if (isMigrating) return;
+    setIsMigrating(true);
+    setMigrationStatus('Starting one-time copy to Cloudflare R2...');
+    try {
+      const result = await migrateFirestoreSessionsToR2((msg) => {
+        setMigrationStatus(msg);
+      });
+      setMigrationStatus(result.message);
+      if (result.copied > 0) {
+        await loadDatabase(true, {forceRefresh: true});
+      }
+    } catch (err) {
+      setMigrationStatus(
+        err instanceof Error ? err.message : 'Could not copy old sessions right now.'
+      );
+    } finally {
+      setIsMigrating(false);
+    }
+  };
+
   const handleSoftDelete = async (s: BoothSession) => {
     const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
     await softDeleteFirestoreSession(s.id, devId);
@@ -476,7 +470,11 @@ export function AdminPage({
 
   const handleDeleteForever = async (s: BoothSession) => {
     const devId = s.deviceId && s.deviceId !== 'legacy' ? s.deviceId : undefined;
-    await deleteFirestoreSession(s.id, devId);
+    const r2Del = await deleteAdminSessionFromCloud(s.id, devId);
+    if (!r2Del.ok) {
+      setDbError(r2Del.error || 'Could not delete session from Cloudflare R2.');
+      return;
+    }
     await deleteAdminSession(s.id);
     invalidatePreviewThumbCache(s.id, s.deviceId);
     setSessions((prev) => prev.filter((item) => item.id !== s.id));
@@ -761,6 +759,21 @@ export function AdminPage({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => void handleCopyOldSessionsToR2()}
+                  disabled={isMigrating || loadingSessions}
+                  title="One-time copy of older Firestore sessions into Cloudflare R2 (skips sessions already in R2)"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)] disabled:opacity-60"
+                >
+                  {isMigrating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Database className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isMigrating ? 'Copying...' : 'Copy old sessions to R2'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void loadDatabase(false, {includeLocalSync: false, forceRefresh: true})}
                   disabled={loadingSessions || isRefreshing}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)] disabled:opacity-60"
@@ -822,39 +835,35 @@ export function AdminPage({
 
             <MonthlyUsagePanel
               r2Usage={r2UsageSnap}
-              firestoreUsage={usageSnap}
               dbSource={dbSource}
               r2Connected={r2Connected}
               cachedAt={cachedAt}
             />
 
+            {migrationStatus && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface-alt)] px-4 py-2.5 text-xs text-[var(--theme-ink)]">
+                <div className="flex items-center gap-2">
+                  {isMigrating && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--theme-accent)]" />}
+                  <span>{migrationStatus}</span>
+                </div>
+                {!isMigrating && (
+                  <button
+                    type="button"
+                    onClick={() => setMigrationStatus('')}
+                    className="text-[11px] font-semibold text-[var(--theme-ink-muted)] hover:text-[var(--theme-ink)]"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            )}
+
             {dbError && (
-              <div
-                className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                  quotaExceeded
-                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-950'
-                    : 'border-red-400/60 bg-red-500/10 text-red-900'
-                }`}
-              >
+              <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-xs text-amber-950">
                 <div className="space-y-1">
-                  <p className="font-semibold">
-                    {quotaExceeded
-                      ? 'Your data was NOT deleted — daily free Firestore read limit reached.'
-                      : 'Could not load sessions right now.'}
-                  </p>
+                  <p className="font-semibold">Cloudflare R2 notice</p>
                   <p className="leading-relaxed opacity-90">{dbError}</p>
                 </div>
-                {quotaExceeded && (
-                  <a
-                    href="https://console.firebase.google.com/project/bold-willow-z0z9n/firestore/databases/ai-studio-snapboothexpress-5b297740-7713-49bb-b537-6b1afb81c2cc/data?openUpgradeDialog=true"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
-                  >
-                    <span>View Database / Quota</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
               </div>
             )}
 
@@ -1061,12 +1070,10 @@ export function AdminPage({
             ) : dbError && sessions.length === 0 ? (
               <div className="rounded-xl border border-dashed border-amber-500/60 bg-[var(--theme-surface)] p-10 text-center">
                 <p className="font-display text-lg font-semibold text-[var(--theme-ink)]">
-                  {quotaExceeded ? 'Temporarily paused — daily read limit reached' : 'Could not load sessions'}
+                  Could not load sessions from Cloudflare R2
                 </p>
                 <p className="mx-auto mt-1.5 max-w-md text-xs text-[var(--theme-ink-muted)]">
-                  {quotaExceeded
-                    ? 'All of your saved sessions and photos are still safe in the database. They will reappear automatically when the daily quota resets at midnight Pacific.'
-                    : dbError}
+                  {dbError}
                 </p>
               </div>
             ) : filteredSessions.length === 0 ? (

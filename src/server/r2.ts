@@ -754,3 +754,58 @@ export async function listR2SessionsAndUsage(options?: {forceRefresh?: boolean})
   cachedAdminIndex = {expiresAt: Date.now() + 25_000, payload};
   return payload;
 }
+
+export async function deleteR2SessionObjects(
+  deviceId: string,
+  sessionId: string
+): Promise<{deletedCount: number}> {
+  const cleanDevice = typeof deviceId === 'string' ? deviceId.trim() : '';
+  const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!VALID_ID.test(cleanDevice) || !VALID_ID.test(cleanSession)) {
+    throw new Error('Invalid device or session identifier.');
+  }
+
+  const config = getR2Config();
+  if (!config) {
+    throw new Error('Cloudflare R2 is not configured.');
+  }
+
+  const {DeleteObjectsCommand, ListObjectsV2Command} = await import('@aws-sdk/client-s3');
+  const client = getS3Client(config);
+  const prefix = `devices/${cleanDevice}/${cleanSession}/`;
+  let continuationToken: string | undefined;
+  let deletedCount = 0;
+
+  for (let page = 0; page < 5; page++) {
+    const listed = await client.send(
+      new ListObjectsV2Command({
+        Bucket: config.bucketName,
+        Prefix: prefix,
+        MaxKeys: 1000,
+        ContinuationToken: continuationToken,
+      })
+    );
+    const keys = (listed.Contents || [])
+      .map((item) => item.Key)
+      .filter((k): k is string => typeof k === 'string' && k.startsWith(prefix));
+
+    if (keys.length > 0) {
+      await client.send(
+        new DeleteObjectsCommand({
+          Bucket: config.bucketName,
+          Delete: {
+            Objects: keys.map((Key) => ({Key})),
+            Quiet: true,
+          },
+        })
+      );
+      deletedCount += keys.length;
+    }
+
+    if (!listed.IsTruncated || !listed.NextContinuationToken) break;
+    continuationToken = listed.NextContinuationToken;
+  }
+
+  invalidateR2AdminIndexCache();
+  return {deletedCount};
+}

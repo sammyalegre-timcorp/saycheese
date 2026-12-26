@@ -26,6 +26,7 @@ import {
 } from './src/shared/types.ts';
 import {
   createR2PresignedUpload,
+  deleteR2SessionObjects,
   isR2Configured,
   listR2SessionsAndUsage,
   putR2Object,
@@ -560,6 +561,38 @@ async function startServer() {
     } catch (err) {
       console.error('R2 admin list error:', err);
       res.status(502).json({error: 'Could not list sessions from Cloudflare R2.'});
+    }
+  });
+
+  // Admin-only: permanently delete all files in a session folder from Cloudflare R2
+  app.delete('/api/r2/admin/session', async (req, res) => {
+    const authCheck = await verifyAdminAuthHeader(req.headers.authorization);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({error: authCheck.error});
+      return;
+    }
+
+    if (!isR2Configured()) {
+      res.status(503).json({ok: false, error: 'Cloudflare R2 storage is not configured yet.'});
+      return;
+    }
+
+    const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : '';
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!deviceId || !sessionId) {
+      res.status(400).json({error: 'Missing deviceId or sessionId.'});
+      return;
+    }
+
+    try {
+      const result = await deleteR2SessionObjects(deviceId, sessionId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ok: true, ...result});
+    } catch (err) {
+      console.error('R2 admin delete error:', err);
+      const msg = err instanceof Error ? err.message : 'Could not delete session from Cloudflare R2.';
+      const status = msg.includes('Invalid ') ? 400 : 502;
+      res.status(status).json({error: msg});
     }
   });
 
