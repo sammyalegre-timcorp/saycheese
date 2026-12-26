@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {fetchBoothSession} from '../lib/api.ts';
-import {recoverSessionVideo, saveSessionAssetToFirestore} from '../lib/firebaseSessions.ts';
+import {recoverSessionVideo, saveSessionMediaCloud} from '../lib/firebaseSessions.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
@@ -157,7 +157,7 @@ export function SessionDownloadPage({
         blob: mp4.blob,
         durationMs: mp4.durationMs,
       });
-      await saveSessionAssetToFirestore({
+      const cloudRes = await saveSessionMediaCloud({
         sessionId: session.id,
         deviceId: devId,
         isLegacy: !devId,
@@ -166,6 +166,8 @@ export function SessionDownloadPage({
         blob: mp4.blob,
         durationMs: mp4.durationMs,
       });
+      const nextUrl = cloudRes.url || blobUrl;
+      const nextDownloadUrl = cloudRes.downloadUrl || nextUrl;
       setSession((prev) =>
         prev
           ? {
@@ -175,8 +177,8 @@ export function SessionDownloadPage({
                 mimeType: 'video/mp4',
                 size: mp4.blob.size,
                 durationMs: mp4.durationMs,
-                url: blobUrl,
-                downloadUrl: blobUrl,
+                url: nextUrl,
+                downloadUrl: nextDownloadUrl,
               },
             }
           : prev

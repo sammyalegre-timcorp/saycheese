@@ -90,6 +90,11 @@ service cloud.firestore {
         && data.videoCount <= 9
         && isValidUrl(data.finalPhotoUrl)
         && isValidUrl(data.finalPhotoDownloadUrl)
+        && (!('finalVideoUrl' in data) || isValidUrl(data.finalVideoUrl))
+        && (!('finalVideoDownloadUrl' in data) || isValidUrl(data.finalVideoDownloadUrl))
+        && (!('finalVideoMimeType' in data) || data.finalVideoMimeType in ['video/mp4', 'video/webm', 'video/quicktime', ''])
+        && (!('finalVideoSize' in data) || (data.finalVideoSize is int && data.finalVideoSize >= 0 && data.finalVideoSize <= 104857600))
+        && (!('finalVideoDurationMs' in data) || (data.finalVideoDurationMs is int && data.finalVideoDurationMs >= 0 && data.finalVideoDurationMs <= 60000))
         && isValidUrl(data.shareUrl)
         && data.photoUrls is list
         && data.photoUrls.size() <= 9
@@ -150,6 +155,11 @@ service cloud.firestore {
         'videoCount',
         'finalPhotoUrl',
         'finalPhotoDownloadUrl',
+        'finalVideoUrl',
+        'finalVideoDownloadUrl',
+        'finalVideoMimeType',
+        'finalVideoSize',
+        'finalVideoDurationMs',
         'shareUrl',
         'photoUrls',
         'videoUrls',
@@ -207,6 +217,11 @@ service cloud.firestore {
         'videoCount',
         'finalPhotoUrl',
         'finalPhotoDownloadUrl',
+        'finalVideoUrl',
+        'finalVideoDownloadUrl',
+        'finalVideoMimeType',
+        'finalVideoSize',
+        'finalVideoDurationMs',
         'shareUrl',
         'photoUrls',
         'videoUrls',
@@ -425,6 +440,11 @@ service cloud.firestore {
                 'videoCount',
                 'finalPhotoUrl',
                 'finalPhotoDownloadUrl',
+                'finalVideoUrl',
+                'finalVideoDownloadUrl',
+                'finalVideoMimeType',
+                'finalVideoSize',
+                'finalVideoDurationMs',
                 'shareUrl',
                 'photoUrls',
                 'videoUrls',

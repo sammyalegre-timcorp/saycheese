@@ -40,12 +40,18 @@ import {
   listAllDevicesAndSessionsForAdmin,
   loadSessionFromFirestore,
   recoverFirestoreSession,
-  saveSessionAssetToFirestore,
+  saveSessionMediaCloud,
   softDeleteFirestoreSession,
   subscribeAdminDeviceChanges,
   type DeviceFolderSummary,
 } from '../lib/firebaseSessions.ts';
 import {downloadSessionsZip, type ZipFolderMode} from '../lib/batchDownload.ts';
+import {
+  getFirestoreUsageSnapshot,
+  resetFirestoreUsageEstimate,
+  USAGE_UPDATED_EVENT,
+  type FirestoreUsageSnapshot,
+} from '../lib/firestoreUsageMeter.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
@@ -67,7 +73,7 @@ interface AdminPageProps {
 
 type AdminTab = 'event' | 'controls' | 'instructions' | 'sessions';
 type DateFilterPreset = 'all' | 'today' | 'week' | 'custom';
-type StatusFilter = 'active' | 'saved' | 'guest' | 'deleted' | 'webm' | 'missing-video' | 'all';
+type StatusFilter = 'active' | 'saved' | 'guest' | 'deleted' | 'webm' | 'all';
 
 function hasSavedVideo(s: BoothSession): boolean {
   return Boolean(s.finalVideo?.url || (s.finalVideo?.chunkCount && s.finalVideo.chunkCount > 0));
@@ -133,6 +139,11 @@ export function AdminPage({
   const [sessions, setSessions] = useState<BoothSession[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [dbError, setDbError] = useState('');
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [usageSnap, setUsageSnap] = useState<FirestoreUsageSnapshot>(() =>
+    getFirestoreUsageSnapshot()
+  );
   const [selectedDevice, setSelectedDevice] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [eventTitleFilter, setEventTitleFilter] = useState('all');
@@ -176,6 +187,16 @@ export function AdminPage({
     return () => unsub();
   }, []);
 
+  useEffect(() => {
+    const refresh = () => setUsageSnap(getFirestoreUsageSnapshot());
+    window.addEventListener(USAGE_UPDATED_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(USAGE_UPDATED_EVENT, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+
   const loadSettings = useCallback(async () => {
     const s = await fetchBoothSettings();
     setSettings(s);
@@ -195,13 +216,24 @@ export function AdminPage({
         setLoadingSessions(true);
       }
       try {
-        const {devices: devList, sessions: sessList} =
-          await listAllDevicesAndSessionsForAdmin(options);
+        const {
+          devices: devList,
+          sessions: sessList,
+          error: fetchError,
+          quotaExceeded: hitQuota,
+        } = await listAllDevicesAndSessionsForAdmin(options);
         if (seq !== loadSeqRef.current) return;
-        setDevices(devList);
-        setSessions(sessList);
+        setQuotaExceeded(Boolean(hitQuota));
+        setDbError(fetchError || '');
+        if (!hitQuota || sessList.length > 0) {
+          setDevices(devList);
+          setSessions(sessList);
+        }
         hasLoadedDbRef.current = true;
         lastFetchedAtRef.current = Date.now();
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setDbError(err instanceof Error ? err.message : 'Could not load sessions from Firestore.');
       } finally {
         isFetchingRef.current = false;
         if (seq === loadSeqRef.current) {
@@ -212,7 +244,7 @@ export function AdminPage({
           pendingRefreshRef.current = false;
           window.setTimeout(() => {
             void loadDatabase(true, {includeLocalSync: false});
-          }, 1000);
+          }, 1500);
         }
       }
     },
@@ -227,14 +259,14 @@ export function AdminPage({
 
   // Listen to lightweight /devices metadata for live updates when any device saves a new session
   useEffect(() => {
-    if (!isAdmin || tab !== 'sessions') return;
+    if (!isAdmin || tab !== 'sessions' || quotaExceeded) return;
     let debounceTimer: number | null = null;
     const triggerDebouncedRefresh = (includeLocalSync = false) => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
         void loadDatabase(true, {includeLocalSync});
-      }, 2500);
+      }, 4000);
     };
 
     const unsub = subscribeAdminDeviceChanges(() => {
@@ -243,7 +275,8 @@ export function AdminPage({
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState !== 'visible') return;
-      if (Date.now() - lastFetchedAtRef.current >= 45_000) {
+      // Avoid burning read units on quick tab switches (5 min cooldown)
+      if (Date.now() - lastFetchedAtRef.current >= 300_000) {
         void loadDatabase(true, {includeLocalSync: false});
       }
     };
@@ -261,7 +294,7 @@ export function AdminPage({
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [isAdmin, tab, loadDatabase]);
+  }, [isAdmin, tab, quotaExceeded, loadDatabase]);
 
   const handleAdminSignIn = async () => {
     setAuthError('');
@@ -345,7 +378,7 @@ export function AdminPage({
         blob: mp4.blob,
         durationMs: mp4.durationMs,
       });
-      await saveSessionAssetToFirestore({
+      const cloudRes = await saveSessionMediaCloud({
         sessionId: s.id,
         deviceId: isLegacy ? undefined : s.deviceId,
         isLegacy,
@@ -355,6 +388,8 @@ export function AdminPage({
         durationMs: mp4.durationMs,
       });
       invalidatePreviewThumbCache(s.id, s.deviceId);
+      const nextUrl = cloudRes.url || blobUrl;
+      const nextDownloadUrl = cloudRes.downloadUrl || nextUrl;
       setSessions((prev) =>
         prev.map((item) =>
           item.id === s.id
@@ -365,8 +400,8 @@ export function AdminPage({
                   mimeType: 'video/mp4',
                   size: mp4.blob.size,
                   durationMs: mp4.durationMs,
-                  url: blobUrl,
-                  downloadUrl: blobUrl,
+                  url: nextUrl,
+                  downloadUrl: nextDownloadUrl,
                 },
               }
             : item
@@ -461,7 +496,6 @@ export function AdminPage({
       if (statusFilter === 'guest' && (deletedOrExpired || !s.isGuest)) return false;
       if (statusFilter === 'deleted' && !deletedOrExpired) return false;
       if (statusFilter === 'webm' && !isWebmVideo(s)) return false;
-      if (statusFilter === 'missing-video' && hasSavedVideo(s)) return false;
       return true;
     });
   }, [sessions, selectedDevice, eventTitleFilter, searchQuery, datePreset, customDate, statusFilter]);
@@ -700,6 +734,16 @@ export function AdminPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadDatabase(false, {includeLocalSync: false})}
+                  disabled={loadingSessions || isRefreshing}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)] disabled:opacity-60"
+                >
+                  <RotateCcw className={`h-3.5 w-3.5 ${loadingSessions || isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+
                 {webmSessions.length > 0 && (
                   <button
                     type="button"
@@ -750,6 +794,111 @@ export function AdminPage({
                 </div>
               </div>
             </div>
+
+            {/* Approximate daily Firestore read/write usage health bar */}
+            {(() => {
+              const readPct = Math.min(100, Math.round((usageSnap.readUnits / usageSnap.readLimit) * 100));
+              const writePct = Math.min(100, Math.round((usageSnap.writeUnits / usageSnap.writeLimit) * 100));
+              const barColor = (pct: number) =>
+                pct >= 85 ? 'bg-red-600' : pct >= 60 ? 'bg-amber-500' : 'bg-emerald-600';
+              const textColor = (pct: number) =>
+                pct >= 85 ? 'text-red-700' : pct >= 60 ? 'text-amber-700' : 'text-emerald-700';
+
+              return (
+                <div className="rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--theme-ink)]">
+                        Estimated Daily Database Usage{' '}
+                        <span className="font-normal text-[var(--theme-ink-muted)]">
+                          (this browser only · resets midnight Pacific)
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => resetFirestoreUsageEstimate()}
+                        className="text-[var(--theme-ink-muted)] underline-offset-2 hover:text-[var(--theme-ink)] hover:underline"
+                      >
+                        Reset estimate
+                      </button>
+                      <a
+                        href="https://console.firebase.google.com/project/bold-willow-z0z9n/firestore/databases/ai-studio-snapboothexpress-5b297740-7713-49bb-b537-6b1afb81c2cc/usage"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[var(--theme-accent)] hover:underline"
+                      >
+                        <span>Exact totals</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="font-semibold text-[var(--theme-ink)]">Reads</span>
+                        <span className={`font-semibold ${textColor(readPct)}`}>
+                          {usageSnap.readUnits.toLocaleString()} / {usageSnap.readLimit.toLocaleString()} ({readPct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--theme-surface-alt)]">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barColor(readPct)}`}
+                          style={{width: `${readPct}%`}}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="font-semibold text-[var(--theme-ink)]">Writes</span>
+                        <span className={`font-semibold ${textColor(writePct)}`}>
+                          {usageSnap.writeUnits.toLocaleString()} / {usageSnap.writeLimit.toLocaleString()} ({writePct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--theme-surface-alt)]">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barColor(writePct)}`}
+                          style={{width: `${writePct}%`}}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {dbError && (
+              <div
+                className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                  quotaExceeded
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-950'
+                    : 'border-red-400/60 bg-red-500/10 text-red-900'
+                }`}
+              >
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    {quotaExceeded
+                      ? 'Your data was NOT deleted — daily free Firestore read limit reached.'
+                      : 'Could not load sessions right now.'}
+                  </p>
+                  <p className="leading-relaxed opacity-90">{dbError}</p>
+                </div>
+                {quotaExceeded && (
+                  <a
+                    href="https://console.firebase.google.com/project/bold-willow-z0z9n/firestore/databases/ai-studio-snapboothexpress-5b297740-7713-49bb-b537-6b1afb81c2cc/data?openUpgradeDialog=true"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                  >
+                    <span>View Database / Quota</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            )}
 
             {batchProgress && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-900">
@@ -933,7 +1082,6 @@ export function AdminPage({
                 <option value="guest" className="bg-white text-neutral-900">Guests (7-day)</option>
                 <option value="deleted" className="bg-white text-neutral-900">Deleted / Expired (Recover)</option>
                 <option value="webm" className="bg-white text-neutral-900">Needs MP4 Fix</option>
-                <option value="missing-video" className="bg-white text-neutral-900">Missing Video</option>
                 <option value="all" className="bg-white text-neutral-900">All Statuses</option>
               </select>
 
@@ -951,6 +1099,17 @@ export function AdminPage({
             {loadingSessions && sessions.length === 0 ? (
               <div className="flex justify-center py-16">
                 <Loader2 className="h-7 w-7 animate-spin text-[var(--theme-accent)]" />
+              </div>
+            ) : dbError && sessions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-amber-500/60 bg-[var(--theme-surface)] p-10 text-center">
+                <p className="font-display text-lg font-semibold text-[var(--theme-ink)]">
+                  {quotaExceeded ? 'Temporarily paused — daily read limit reached' : 'Could not load sessions'}
+                </p>
+                <p className="mx-auto mt-1.5 max-w-md text-xs text-[var(--theme-ink-muted)]">
+                  {quotaExceeded
+                    ? 'All of your saved sessions and photos are still safe in the database. They will reappear automatically when the daily quota resets at midnight Pacific.'
+                    : dbError}
+                </p>
               </div>
             ) : filteredSessions.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--theme-hairline)] bg-[var(--theme-surface)] p-12 text-center text-sm text-[var(--theme-ink-muted)]">
@@ -1043,11 +1202,6 @@ export function AdminPage({
                             >
                               {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
                             </span>
-                            {!hasSavedVideo(s) && !deleted && (
-                              <span className="shrink-0 rounded-full bg-neutral-500/15 px-2 py-0.5 text-[10px] font-semibold text-neutral-600">
-                                No video
-                              </span>
-                            )}
                           </div>
                         </div>
 
@@ -1229,11 +1383,6 @@ export function AdminPage({
                             >
                               {deleted ? 'Recoverable' : s.isGuest ? 'Guest' : 'Email'}
                             </span>
-                            {!hasSavedVideo(s) && !deleted && (
-                              <span className="shrink-0 rounded-full bg-neutral-500/15 px-2 py-0.5 text-[10px] font-semibold text-neutral-600">
-                                No video
-                              </span>
-                            )}
                           </div>
                           {s.ownerEmail && (
                             <p className="truncate text-[11px] text-[var(--theme-ink-muted)]">

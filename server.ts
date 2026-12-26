@@ -24,6 +24,13 @@ import {
   type ThemeFontDisplay,
   type ThemeStyleId,
 } from './src/shared/types.ts';
+import {
+  createR2PresignedUpload,
+  isR2Configured,
+  putR2Object,
+  R2_MAX_FILE_SIZE_BYTES,
+  validateR2UploadTarget,
+} from './src/server/r2.ts';
 
 dotenv.config();
 
@@ -394,7 +401,7 @@ async function decorateSession(req: Request, session: BoothSession): Promise<Boo
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 25 * 1024 * 1024,
+    fileSize: R2_MAX_FILE_SIZE_BYTES,
     files: 1,
   },
 });
@@ -406,6 +413,96 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ok: true});
+  });
+
+  // Cloudflare R2 configuration status (never exposes credentials or bucket details)
+  app.get('/api/r2/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({configured: isR2Configured()});
+  });
+
+  // Upload full-quality photo or video directly to Cloudflare R2 (server-side credentials only)
+  app.post('/api/r2/upload', upload.single('file'), async (req, res) => {
+    if (!isR2Configured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Cloudflare R2 storage is not configured yet.',
+      });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({error: 'No file uploaded.'});
+      return;
+    }
+
+    const validated = validateR2UploadTarget({
+      deviceId: req.body?.deviceId,
+      sessionId: req.body?.sessionId,
+      kind: req.body?.kind,
+      index: req.body?.index,
+      mimeType: file.mimetype,
+      durationMs: req.body?.durationMs,
+    });
+    if (!validated.ok) {
+      res.status(400).json({error: validated.error});
+      return;
+    }
+
+    try {
+      const saved = await putR2Object({
+        target: validated.target,
+        body: file.buffer,
+      });
+      res.json({ok: true, ...saved});
+    } catch (err) {
+      console.error('R2 upload error:', err);
+      res.status(502).json({error: 'Could not upload media to Cloudflare R2.'});
+    }
+  });
+
+  // Generate a short-lived presigned PUT URL for direct browser -> R2 upload
+  app.post('/api/r2/presign', async (req, res) => {
+    if (!isR2Configured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Cloudflare R2 storage is not configured yet.',
+      });
+      return;
+    }
+
+    const size = Number(req.body?.size);
+    if (!Number.isInteger(size) || size <= 0 || size > R2_MAX_FILE_SIZE_BYTES) {
+      res.status(400).json({error: 'File size must be between 1 byte and 50 MB.'});
+      return;
+    }
+
+    const validated = validateR2UploadTarget({
+      deviceId: req.body?.deviceId,
+      sessionId: req.body?.sessionId,
+      kind: req.body?.kind,
+      index: req.body?.index,
+      mimeType: req.body?.contentType,
+      durationMs: req.body?.durationMs,
+    });
+    if (!validated.ok) {
+      res.status(400).json({error: validated.error});
+      return;
+    }
+
+    try {
+      const presigned = await createR2PresignedUpload({
+        target: validated.target,
+        size,
+      });
+      res.json({ok: true, ...presigned});
+    } catch (err) {
+      console.error('R2 presign error:', err);
+      res.status(502).json({error: 'Could not prepare upload to Cloudflare R2.'});
+    }
   });
 
   // Public settings
@@ -852,7 +949,7 @@ async function startServer() {
   // Handle multer/JSON errors cleanly
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err && typeof err === 'object' && 'code' in err && err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({error: 'File is too large (maximum 25 MB per file).'});
+      res.status(413).json({error: 'File is too large (maximum 50 MB per file).'});
       return;
     }
     res.status(400).json({error: 'Request could not be processed.'});

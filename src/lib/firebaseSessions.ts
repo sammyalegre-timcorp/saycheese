@@ -34,7 +34,14 @@ import {
   saveLocalSessionMeta,
 } from './localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from './qr.ts';
+import {
+  estimateReadUnits,
+  estimateWriteUnits,
+  markFirestoreQuotaHit,
+  recordFirestoreUsage,
+} from './firestoreUsageMeter.ts';
 import {renderVideoStrip} from './videoStripRenderer.ts';
+import {uploadMediaToR2} from './r2Client.ts';
 
 const DEVICES_COLLECTION = 'devices';
 const LEGACY_SESSIONS_COLLECTION = 'sessions';
@@ -68,6 +75,11 @@ export interface FirestoreSessionDoc {
   videoCount: number;
   finalPhotoUrl: string;
   finalPhotoDownloadUrl: string;
+  finalVideoUrl?: string;
+  finalVideoDownloadUrl?: string;
+  finalVideoMimeType?: string;
+  finalVideoSize?: number;
+  finalVideoDurationMs?: number;
   shareUrl: string;
   photoUrls: string[];
   videoUrls: string[];
@@ -119,14 +131,20 @@ async function loadChunkedAssetBlobUrl(
   try {
     const chunksCol = collection(assetDocRef, 'chunks');
     const snap = await getDocs(query(chunksCol, limit(MAX_CHUNKS_PER_ASSET)));
-    if (snap.empty) return null;
+    if (snap.empty) {
+      recordFirestoreUsage({reads: 1});
+      return null;
+    }
+    let totalBytes = 0;
     const chunksByIndex = new Map<number, string>();
     for (const d of snap.docs) {
       const data = d.data() as FirestoreAssetChunkDoc;
       if (typeof data?.index === 'number' && typeof data?.data === 'string' && data.data.length > 0) {
         chunksByIndex.set(data.index, data.data);
+        totalBytes += data.data.length + 128;
       }
     }
+    recordFirestoreUsage({reads: estimateReadUnits(totalBytes)});
     const ordered: string[] = [];
     for (let i = 0; i < chunkCount; i++) {
       const part = chunksByIndex.get(i);
@@ -147,6 +165,24 @@ async function loadChunkedAssetBlobUrl(
 function clampString(val: unknown, maxLen: number, fallback = ''): string {
   if (typeof val !== 'string') return fallback;
   return val.trim().slice(0, maxLen);
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = (
+    err instanceof Error ? `${err.name} ${err.message}` : String(err)
+  ).toLowerCase();
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as {code?: unknown}).code || '').toLowerCase()
+      : '';
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('429')
+  );
 }
 
 function sanitizeUrlList(urls: (string | undefined)[], maxItems = 9): string[] {
@@ -201,12 +237,37 @@ function docToBoothSession(data: FirestoreSessionDoc, fallbackDeviceId?: string)
     finalPhoto: data.finalPhotoUrl
       ? {
           filename: extractFilename(data.finalPhotoUrl, 'final.png'),
-          mimeType: 'image/png',
+          mimeType: data.finalPhotoUrl.toLowerCase().includes('.jpg')
+            ? 'image/jpeg'
+            : data.finalPhotoUrl.toLowerCase().includes('.webp')
+              ? 'image/webp'
+              : 'image/png',
           size: 0,
           url: data.finalPhotoUrl,
           downloadUrl: data.finalPhotoDownloadUrl || `${data.finalPhotoUrl}?download=1`,
         }
       : null,
+    finalVideo: data.finalVideoUrl
+      ? {
+          filename: extractFilename(
+            data.finalVideoUrl,
+            (data.finalVideoMimeType || '').includes('webm') ? 'final-video.webm' : 'final-video.mp4'
+          ),
+          mimeType:
+            data.finalVideoMimeType ||
+            (data.finalVideoUrl.toLowerCase().includes('.webm')
+              ? 'video/webm'
+              : data.finalVideoUrl.toLowerCase().includes('.mov')
+                ? 'video/quicktime'
+                : 'video/mp4'),
+          size: typeof data.finalVideoSize === 'number' ? data.finalVideoSize : 0,
+          ...(typeof data.finalVideoDurationMs === 'number'
+            ? {durationMs: data.finalVideoDurationMs}
+            : {}),
+          url: data.finalVideoUrl,
+          downloadUrl: data.finalVideoDownloadUrl || data.finalVideoUrl,
+        }
+      : undefined,
     photos: (data.photoUrls || []).map((url, idx) => ({
       index: idx,
       filename: extractFilename(url, `photo-${idx}.jpg`),
@@ -412,6 +473,7 @@ export async function saveSessionAssetToFirestore(params: {
 
   try {
     // Write chunks FIRST so readers never observe an asset doc before all chunks are committed
+    let writtenUnits = 0;
     if (base64Chunks && base64Chunks.length > 0) {
       const chunksCol = collection(targetRef, 'chunks');
       const BATCH_SIZE = 4;
@@ -420,6 +482,7 @@ export async function saveSessionAssetToFirestore(params: {
         await Promise.all(
           batch.map((chunkData, offset) => {
             const chunkIdx = i + offset;
+            writtenUnits += estimateWriteUnits(chunkData.length + 128);
             return setDoc(doc(chunksCol, `chunk-${chunkIdx}`), {
               index: chunkIdx,
               data: chunkData,
@@ -430,8 +493,11 @@ export async function saveSessionAssetToFirestore(params: {
       }
     }
     await setDoc(targetRef, payload);
+    writtenUnits += estimateWriteUnits((dataUrl?.length || 0) + 512);
+    recordFirestoreUsage({writes: writtenUnits});
     return true;
   } catch (error) {
+    if (isQuotaExceededError(error)) markFirestoreQuotaHit('writes');
     console.warn(`Could not save session asset ${assetId}:`, error);
     return false;
   }
@@ -488,22 +554,33 @@ export async function saveSessionToFirestore(
     .filter((n) => Number.isInteger(n) && n >= 0 && n <= 8)
     .slice(0, 6);
 
-  const finalPhotoUrl =
-    session.finalPhoto?.url &&
-    session.finalPhoto.url.length <= 512 &&
-    (session.finalPhoto.url.startsWith('/api/sessions/') ||
-      session.finalPhoto.url.startsWith('http://') ||
-      session.finalPhoto.url.startsWith('https://'))
-      ? session.finalPhoto.url
-      : '';
-  const finalPhotoDownloadUrl =
-    session.finalPhoto?.downloadUrl &&
-    session.finalPhoto.downloadUrl.length <= 512 &&
-    (session.finalPhoto.downloadUrl.startsWith('/api/sessions/') ||
-      session.finalPhoto.downloadUrl.startsWith('http://') ||
-      session.finalPhoto.downloadUrl.startsWith('https://'))
-      ? session.finalPhoto.downloadUrl
-      : '';
+  const isAllowedRemoteUrl = (val: unknown): val is string =>
+    typeof val === 'string' &&
+    val.length > 0 &&
+    val.length <= 512 &&
+    (val.startsWith('/api/sessions/') || val.startsWith('http://') || val.startsWith('https://'));
+
+  const finalPhotoUrl = isAllowedRemoteUrl(session.finalPhoto?.url) ? session.finalPhoto!.url! : '';
+  const finalPhotoDownloadUrl = isAllowedRemoteUrl(session.finalPhoto?.downloadUrl)
+    ? session.finalPhoto!.downloadUrl!
+    : finalPhotoUrl;
+  const finalVideoUrl = isAllowedRemoteUrl(session.finalVideo?.url) ? session.finalVideo!.url! : '';
+  const finalVideoDownloadUrl = isAllowedRemoteUrl(session.finalVideo?.downloadUrl)
+    ? session.finalVideo!.downloadUrl!
+    : finalVideoUrl;
+  const rawFinalVideoMime = (session.finalVideo?.mimeType || '').split(';')[0].trim().toLowerCase();
+  const finalVideoMimeType = ['video/mp4', 'video/webm', 'video/quicktime'].includes(rawFinalVideoMime)
+    ? rawFinalVideoMime
+    : '';
+  const finalVideoSize =
+    typeof session.finalVideo?.size === 'number' && Number.isFinite(session.finalVideo.size)
+      ? Math.min(104_857_600, Math.max(0, Math.round(session.finalVideo.size)))
+      : 0;
+  const finalVideoDurationMs =
+    typeof session.finalVideo?.durationMs === 'number' && Number.isFinite(session.finalVideo.durationMs)
+      ? Math.min(60_000, Math.max(0, Math.round(session.finalVideo.durationMs)))
+      : undefined;
+
   const rawShareUrl = session.shareUrl || buildSessionShareUrl(session.id, deviceId);
   const shareUrl =
     rawShareUrl.length <= 512 &&
@@ -544,6 +621,16 @@ export async function saveSessionToFirestore(
     videoUrls,
   };
 
+  if (finalVideoUrl) {
+    basePayload.finalVideoUrl = finalVideoUrl;
+    basePayload.finalVideoDownloadUrl = finalVideoDownloadUrl;
+    basePayload.finalVideoMimeType = finalVideoMimeType;
+    basePayload.finalVideoSize = finalVideoSize;
+    if (typeof finalVideoDurationMs === 'number') {
+      basePayload.finalVideoDurationMs = finalVideoDurationMs;
+    }
+  }
+
   if (session.stripFont) basePayload.stripFont = session.stripFont;
   if (session.stripFontSize) basePayload.stripFontSize = session.stripFontSize;
   if (typeof session.stripBold === 'boolean') basePayload.stripBold = session.stripBold;
@@ -563,8 +650,31 @@ export async function saveSessionToFirestore(
     );
 
     const existingSnap = await getDoc(docRef);
+    recordFirestoreUsage({reads: 1, writes: 1});
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
+      // Never wipe an already-saved remote R2 finalPhotoUrl/finalVideoUrl if caller passed empty/blob URL
+      if (!finalPhotoUrl && isAllowedRemoteUrl(existingData.finalPhotoUrl)) {
+        basePayload.finalPhotoUrl = existingData.finalPhotoUrl;
+        basePayload.finalPhotoDownloadUrl = isAllowedRemoteUrl(existingData.finalPhotoDownloadUrl)
+          ? existingData.finalPhotoDownloadUrl
+          : existingData.finalPhotoUrl;
+      }
+      if (!finalVideoUrl && isAllowedRemoteUrl(existingData.finalVideoUrl)) {
+        basePayload.finalVideoUrl = existingData.finalVideoUrl;
+        basePayload.finalVideoDownloadUrl = isAllowedRemoteUrl(existingData.finalVideoDownloadUrl)
+          ? existingData.finalVideoDownloadUrl
+          : existingData.finalVideoUrl;
+        if (typeof existingData.finalVideoMimeType === 'string') {
+          basePayload.finalVideoMimeType = existingData.finalVideoMimeType;
+        }
+        if (typeof existingData.finalVideoSize === 'number') {
+          basePayload.finalVideoSize = existingData.finalVideoSize;
+        }
+        if (typeof existingData.finalVideoDurationMs === 'number') {
+          basePayload.finalVideoDurationMs = existingData.finalVideoDurationMs;
+        }
+      }
       await setDoc(docRef, {
         ...basePayload,
         createdAt: existingData.createdAt ?? serverTimestamp(),
@@ -577,9 +687,132 @@ export async function saveSessionToFirestore(
         updatedAt: serverTimestamp(),
       });
     }
+    recordFirestoreUsage({writes: estimateWriteUnits(JSON.stringify(basePayload).length + 256)});
   } catch (error) {
+    if (isQuotaExceededError(error)) markFirestoreQuotaHit('writes');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+/**
+ * Updates only lightweight R2 media URLs on an existing session doc (1 tiny write, 0 reads).
+ * Retries briefly if the session doc is still being created concurrently.
+ */
+export async function updateSessionMediaLinksInFirestore(params: {
+  sessionId: string;
+  deviceId?: string;
+  isLegacy?: boolean;
+  finalPhoto?: {url: string; downloadUrl?: string};
+  finalVideo?: {
+    url: string;
+    downloadUrl?: string;
+    mimeType: string;
+    size: number;
+    durationMs?: number;
+  };
+}): Promise<boolean> {
+  const docRef = params.isLegacy
+    ? doc(db, LEGACY_SESSIONS_COLLECTION, params.sessionId)
+    : doc(db, DEVICES_COLLECTION, params.deviceId || getOrCreateDeviceId(), 'sessions', params.sessionId);
+
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.finalPhoto?.url && params.finalPhoto.url.length <= 512) {
+    patch.finalPhotoUrl = params.finalPhoto.url;
+    patch.finalPhotoDownloadUrl = params.finalPhoto.downloadUrl || params.finalPhoto.url;
+  }
+
+  if (params.finalVideo?.url && params.finalVideo.url.length <= 512) {
+    const cleanMime = (params.finalVideo.mimeType || '').split(';')[0].trim().toLowerCase();
+    patch.finalVideoUrl = params.finalVideo.url;
+    patch.finalVideoDownloadUrl = params.finalVideo.downloadUrl || params.finalVideo.url;
+    patch.finalVideoMimeType = ['video/mp4', 'video/webm', 'video/quicktime'].includes(cleanMime)
+      ? cleanMime
+      : 'video/mp4';
+    patch.finalVideoSize = Math.min(104_857_600, Math.max(0, Math.round(params.finalVideo.size || 0)));
+    if (typeof params.finalVideo.durationMs === 'number' && Number.isFinite(params.finalVideo.durationMs)) {
+      patch.finalVideoDurationMs = Math.min(60_000, Math.max(0, Math.round(params.finalVideo.durationMs)));
+    }
+  }
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await updateDoc(docRef, patch);
+      recordFirestoreUsage({writes: 1});
+      return true;
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as {code?: unknown}).code || '')
+          : '';
+      if (code.includes('not-found') && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      if (isQuotaExceededError(err)) markFirestoreQuotaHit('writes');
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Uploads full-quality media to Cloudflare R2 first (if configured), storing only the lightweight
+ * URL on the Firestore session document. Falls back seamlessly to Firestore inline/chunked assets
+ * when R2 env vars are not set yet.
+ */
+export async function saveSessionMediaCloud(params: {
+  sessionId: string;
+  deviceId?: string;
+  isLegacy?: boolean;
+  kind: 'final' | 'final-video' | 'photo' | 'video';
+  index?: number;
+  filename: string;
+  blob: Blob;
+  durationMs?: number;
+}): Promise<{ok: boolean; url?: string; downloadUrl?: string; storage: 'r2' | 'firestore' | 'none'}> {
+  const effectiveDeviceId = params.isLegacy ? 'legacy' : params.deviceId || getOrCreateDeviceId();
+
+  // Attempt Cloudflare R2 first (zero compression, zero Firestore read/write bloat)
+  if (!params.isLegacy && effectiveDeviceId !== 'legacy') {
+    const r2 = await uploadMediaToR2({
+      deviceId: effectiveDeviceId,
+      sessionId: params.sessionId,
+      kind: params.kind,
+      blob: params.blob,
+      filename: params.filename,
+      index: params.index,
+      durationMs: params.durationMs,
+    });
+    if (r2?.url) {
+      if (params.kind === 'final') {
+        await updateSessionMediaLinksInFirestore({
+          sessionId: params.sessionId,
+          deviceId: effectiveDeviceId,
+          finalPhoto: {url: r2.url, downloadUrl: r2.downloadUrl},
+        });
+      } else if (params.kind === 'final-video') {
+        await updateSessionMediaLinksInFirestore({
+          sessionId: params.sessionId,
+          deviceId: effectiveDeviceId,
+          finalVideo: {
+            url: r2.url,
+            downloadUrl: r2.downloadUrl,
+            mimeType: r2.mimeType,
+            size: r2.size,
+            durationMs: r2.durationMs,
+          },
+        });
+      }
+      return {ok: true, url: r2.url, downloadUrl: r2.downloadUrl, storage: 'r2'};
+    }
+  }
+
+  // Fallback to Firestore inline/chunked storage when R2 is not configured yet
+  const ok = await saveSessionAssetToFirestore(params);
+  return {ok, storage: ok ? 'firestore' : 'none'};
 }
 
 async function hydrateSessionAssets(
@@ -592,66 +825,77 @@ async function hydrateSessionAssets(
   const videosByIndex = new Map<number, SessionMediaFile>();
   for (const v of base.videos) videosByIndex.set(v.index, v);
 
-  try {
-    const assetsQuery = query(getSessionAssetsCollectionRef(base.id, deviceId), limit(25));
-    const assetsSnap = await getDocs(assetsQuery);
-    for (const d of assetsSnap.docs) {
-      const asset = d.data() as FirestoreAssetDoc;
-      if (!asset) continue;
-      let resolvedUrl = asset.dataUrl || '';
-      const isChunked = typeof asset.chunkCount === 'number' && asset.chunkCount > 0;
-      if (!resolvedUrl && isChunked) {
-        const reassembled = await loadChunkedAssetBlobUrl(
-          d.ref,
-          asset.chunkCount!,
-          asset.mimeType || 'video/mp4'
-        );
-        if (reassembled) resolvedUrl = reassembled;
-      }
-      if (!resolvedUrl) continue;
+  const hasRemoteFinalPhoto = Boolean(base.finalPhoto?.url?.startsWith('http'));
+  const hasRemoteFinalVideo = Boolean(base.finalVideo?.url?.startsWith('http'));
 
-      if (asset.kind === 'final') {
-        base.finalPhoto = {
-          filename: asset.filename || 'final.jpg',
-          mimeType: asset.mimeType || 'image/jpeg',
-          size: asset.size || 0,
-          url: resolvedUrl,
-          downloadUrl: resolvedUrl,
-        };
-      } else if (asset.kind === 'final-video') {
-        base.finalVideo = {
-          filename: asset.filename || (asset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
-          mimeType: asset.mimeType || 'video/mp4',
-          size: asset.size || 0,
-          durationMs: asset.durationMs,
-          url: resolvedUrl,
-          downloadUrl: resolvedUrl,
-          ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
-        };
-      } else if (asset.kind === 'photo') {
-        photosByIndex.set(asset.index, {
-          index: asset.index,
-          filename: asset.filename || `photo-${asset.index}.jpg`,
-          mimeType: asset.mimeType || 'image/jpeg',
-          size: asset.size || 0,
-          url: resolvedUrl,
-          downloadUrl: resolvedUrl,
-        });
-      } else if (asset.kind === 'video') {
-        videosByIndex.set(asset.index, {
-          index: asset.index,
-          filename: asset.filename || `video-${asset.index}.webm`,
-          mimeType: asset.mimeType || 'video/webm',
-          size: asset.size || 0,
-          durationMs: asset.durationMs,
-          url: resolvedUrl,
-          downloadUrl: resolvedUrl,
-          ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
-        });
+  // When both final photo and video already live on R2, skip querying Firestore assets (0 extra reads!)
+  if (!(hasRemoteFinalPhoto && hasRemoteFinalVideo)) {
+    try {
+      const assetsQuery = query(getSessionAssetsCollectionRef(base.id, deviceId), limit(25));
+      const assetsSnap = await getDocs(assetsQuery);
+      let assetsBytes = 0;
+      for (const d of assetsSnap.docs) {
+        const asset = d.data() as FirestoreAssetDoc;
+        if (!asset) continue;
+        assetsBytes += (asset.dataUrl?.length || 0) + 512;
+        if (asset.kind === 'final' && hasRemoteFinalPhoto) continue;
+        if (asset.kind === 'final-video' && hasRemoteFinalVideo) continue;
+        let resolvedUrl = asset.dataUrl || '';
+        const isChunked = typeof asset.chunkCount === 'number' && asset.chunkCount > 0;
+        if (!resolvedUrl && isChunked) {
+          const reassembled = await loadChunkedAssetBlobUrl(
+            d.ref,
+            asset.chunkCount!,
+            asset.mimeType || 'video/mp4'
+          );
+          if (reassembled) resolvedUrl = reassembled;
+        }
+        if (!resolvedUrl) continue;
+        if (asset.kind === 'final') {
+          base.finalPhoto = {
+            filename: asset.filename || 'final.jpg',
+            mimeType: asset.mimeType || 'image/jpeg',
+            size: asset.size || 0,
+            url: resolvedUrl,
+            downloadUrl: resolvedUrl,
+          };
+        } else if (asset.kind === 'final-video') {
+          base.finalVideo = {
+            filename: asset.filename || (asset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
+            mimeType: asset.mimeType || 'video/mp4',
+            size: asset.size || 0,
+            durationMs: asset.durationMs,
+            url: resolvedUrl,
+            downloadUrl: resolvedUrl,
+            ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
+          };
+        } else if (asset.kind === 'photo') {
+          photosByIndex.set(asset.index, {
+            index: asset.index,
+            filename: asset.filename || `photo-${asset.index}.jpg`,
+            mimeType: asset.mimeType || 'image/jpeg',
+            size: asset.size || 0,
+            url: resolvedUrl,
+            downloadUrl: resolvedUrl,
+          });
+        } else if (asset.kind === 'video') {
+          videosByIndex.set(asset.index, {
+            index: asset.index,
+            filename: asset.filename || `video-${asset.index}.webm`,
+            mimeType: asset.mimeType || 'video/webm',
+            size: asset.size || 0,
+            durationMs: asset.durationMs,
+            url: resolvedUrl,
+            downloadUrl: resolvedUrl,
+            ...(isChunked ? {chunkCount: asset.chunkCount} : {}),
+          });
+        }
       }
+      recordFirestoreUsage({reads: assetsBytes > 0 ? estimateReadUnits(assetsBytes) : 1});
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaHit('reads');
+      // Offline or permission-limited: proceed with local media cache
     }
-  } catch {
-    // Offline or permission-limited: proceed with local media cache
   }
 
   for (const rec of localMedia) {
@@ -773,14 +1017,14 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
     }
 
     const assetsCol = getSessionAssetsCollectionRef(s.id, s.deviceId);
-    const [snap, vidSnap] = await Promise.all([
-      getDoc(doc(assetsCol, 'final')),
-      getDoc(doc(assetsCol, 'final-video')),
-    ]);
+    // Only fetch the photo strip thumbnail here — avoid downloading heavy video docs for every row
+    // so Admin loads stay fast and preserve the daily Firestore read quota.
+    const snap = await getDoc(doc(assetsCol, 'final'));
 
     let finalPhoto = s.finalPhoto;
     if (snap.exists()) {
       const asset = snap.data() as FirestoreAssetDoc;
+      recordFirestoreUsage({reads: estimateReadUnits((asset?.dataUrl?.length || 0) + 512)});
       if (asset?.dataUrl) {
         finalPhoto = {
           filename: asset.filename || 'final.jpg',
@@ -790,34 +1034,11 @@ async function hydratePreviewThumb(s: BoothSession): Promise<BoothSession> {
           downloadUrl: asset.dataUrl,
         };
       }
+    } else {
+      recordFirestoreUsage({reads: 1});
     }
 
-    let finalVideo = s.finalVideo;
-    if (vidSnap.exists()) {
-      const vAsset = vidSnap.data() as FirestoreAssetDoc;
-      const isChunked = typeof vAsset?.chunkCount === 'number' && vAsset.chunkCount > 0;
-      if (vAsset?.dataUrl) {
-        finalVideo = {
-          filename: vAsset.filename || (vAsset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
-          mimeType: vAsset.mimeType || 'video/webm',
-          size: vAsset.size || 0,
-          durationMs: vAsset.durationMs,
-          url: vAsset.dataUrl,
-          downloadUrl: vAsset.dataUrl,
-        };
-      } else if (isChunked) {
-        // Record metadata without eagerly downloading multi-MB chunks for list/grid thumbnails
-        finalVideo = {
-          filename: vAsset.filename || (vAsset.mimeType?.includes('mp4') ? 'final-video.mp4' : 'final-video.webm'),
-          mimeType: vAsset.mimeType || 'video/mp4',
-          size: vAsset.size || 0,
-          durationMs: vAsset.durationMs,
-          url: '',
-          downloadUrl: '',
-          chunkCount: vAsset.chunkCount,
-        };
-      }
-    }
+    const finalVideo = s.finalVideo;
 
     previewThumbCache.set(cacheKey, {
       finalPhoto,
@@ -953,6 +1174,7 @@ export async function listMyDeviceSessions(deviceId?: string): Promise<BoothSess
       limit(60)
     );
     const snap = await getDocs(q);
+    recordFirestoreUsage({reads: Math.max(1, snap.size)});
     for (const d of snap.docs) {
       const s = docToBoothSession(d.data() as FirestoreSessionDoc, myDeviceId);
       if (s.deletedAt || isExpiredGuestSession(s)) continue;
@@ -993,50 +1215,7 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
       try {
         const snap = await getDoc(docRef);
         if (snap.exists()) {
-          // Ensure BOTH final photo AND final-video assets exist remotely if stored locally
-          const localMedia = await getLocalSessionMedia(meta.id);
-          const localFinal = localMedia.find((m) => m.kind === 'final');
-          if (localFinal) {
-            const finalRef = doc(db, DEVICES_COLLECTION, myDeviceId, 'sessions', meta.id, 'assets', 'final');
-            const finalSnap = await getDoc(finalRef).catch(() => null);
-            if (finalSnap && !finalSnap.exists()) {
-              await saveSessionAssetToFirestore({
-                sessionId: meta.id,
-                deviceId: myDeviceId,
-                kind: 'final',
-                filename: localFinal.filename || 'final.jpg',
-                blob: localFinal.blob,
-              });
-            }
-          }
-
-          const finalVidRef = doc(
-            db,
-            DEVICES_COLLECTION,
-            myDeviceId,
-            'sessions',
-            meta.id,
-            'assets',
-            'final-video'
-          );
-          const finalVidSnap = await getDoc(finalVidRef).catch(() => null);
-          if (finalVidSnap && !finalVidSnap.exists()) {
-            const localFinalVid = localMedia.find((m) => m.kind === 'final-video');
-            if (localFinalVid) {
-              const ok = await saveSessionAssetToFirestore({
-                sessionId: meta.id,
-                deviceId: myDeviceId,
-                kind: 'final-video',
-                filename: localFinalVid.filename || 'final-video.mp4',
-                blob: localFinalVid.blob,
-                durationMs: localFinalVid.durationMs,
-              });
-              if (ok) {
-                invalidatePreviewThumbCache(meta.id, myDeviceId);
-                uploaded++;
-              }
-            }
-          }
+          // Skip re-reading assets for already-synced sessions to preserve daily Firestore read quota
           continue;
         }
 
@@ -1079,7 +1258,7 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
 
         const localFinal = localMedia.find((m) => m.kind === 'final');
         if (localFinal) {
-          await saveSessionAssetToFirestore({
+          await saveSessionMediaCloud({
             sessionId: meta.id,
             deviceId: myDeviceId,
             kind: 'final',
@@ -1089,7 +1268,7 @@ export async function syncPendingLocalSessionsToFirestore(deviceId?: string): Pr
         }
         const localFinalVid = localMedia.find((m) => m.kind === 'final-video');
         if (localFinalVid) {
-          await saveSessionAssetToFirestore({
+          await saveSessionMediaCloud({
             sessionId: meta.id,
             deviceId: myDeviceId,
             kind: 'final-video',
@@ -1162,6 +1341,8 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
 }): Promise<{
   devices: DeviceFolderSummary[];
   sessions: BoothSession[];
+  error?: string;
+  quotaExceeded?: boolean;
 }> {
   // Only run local offline-queue sync when requested (initial load / reconnect)
   if (options?.includeLocalSync) {
@@ -1171,9 +1352,12 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
   const devices: DeviceFolderSummary[] = [];
   const allSessions: BoothSession[] = [];
   const seenKeys = new Set<string>();
+  let quotaExceeded = false;
+  let loadError = '';
 
   try {
     const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(200)));
+    recordFirestoreUsage({reads: Math.max(1, devSnap.size)});
     await Promise.all(
       devSnap.docs.map(async (d) => {
         const data = d.data();
@@ -1190,6 +1374,7 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
           const sSnap = await getDocs(
             query(collection(db, DEVICES_COLLECTION, devId, 'sessions'), limit(200))
           );
+          recordFirestoreUsage({reads: Math.max(1, sSnap.size)});
           devSessionCount = sSnap.size;
           for (const sd of sSnap.docs) {
             const parsed = docToBoothSession(sd.data() as FirestoreSessionDoc, devId);
@@ -1200,6 +1385,12 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
             }
           }
         } catch (err) {
+          if (isQuotaExceededError(err)) {
+            quotaExceeded = true;
+            markFirestoreQuotaHit('reads');
+          } else if (!loadError) {
+            loadError = err instanceof Error ? err.message : 'Could not read sessions.';
+          }
           console.warn(`Could not read sessions for device ${devId}:`, err);
         }
 
@@ -1212,32 +1403,44 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
       })
     );
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      quotaExceeded = true;
+      markFirestoreQuotaHit('reads');
+    } else {
+      loadError = err instanceof Error ? err.message : 'Could not load device folders.';
+    }
     console.warn('Could not list devices for admin:', err);
   }
 
   // Also include legacy top-level /sessions (firestore.rules caps list limit at 100)
-  try {
-    const legacySnap = await getDocs(
-      query(collection(db, LEGACY_SESSIONS_COLLECTION), limit(100))
-    );
-    if (legacySnap.size > 0) {
-      devices.push({
-        deviceId: 'legacy',
-        label: 'Earlier Booth Sessions',
-        sessionCount: legacySnap.size,
-        lastSeenAt: new Date().toISOString(),
-      });
-      for (const d of legacySnap.docs) {
-        const parsed = docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy');
-        const key = `legacy:${parsed.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          allSessions.push(parsed);
+  if (!quotaExceeded) {
+    try {
+      const legacySnap = await getDocs(
+        query(collection(db, LEGACY_SESSIONS_COLLECTION), limit(100))
+      );
+      recordFirestoreUsage({reads: Math.max(1, legacySnap.size)});
+      if (legacySnap.size > 0) {
+        devices.push({
+          deviceId: 'legacy',
+          label: 'Earlier Booth Sessions',
+          sessionCount: legacySnap.size,
+          lastSeenAt: new Date().toISOString(),
+        });
+        for (const d of legacySnap.docs) {
+          const parsed = docToBoothSession(d.data() as FirestoreSessionDoc, 'legacy');
+          const key = `legacy:${parsed.id}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            allSessions.push(parsed);
+          }
         }
       }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        quotaExceeded = true;
+        markFirestoreQuotaHit('reads');
+      }
     }
-  } catch {
-    // Non-admin or no legacy sessions
   }
 
   const sorted = allSessions.sort((a, b) => {
@@ -1246,11 +1449,23 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
     return tb - ta;
   });
 
-  // Hydrate thumbnails in parallel chunks — cached entries return immediately (0 reads)
-  const toHydrate = sorted.slice(0, 200);
-  const rest = sorted.slice(200);
+  // Skip thumbnail reads if quota is already exhausted
+  if (quotaExceeded) {
+    devices.sort((a, b) => (a.lastSeenAt < b.lastSeenAt ? 1 : -1));
+    return {
+      devices,
+      sessions: sorted,
+      quotaExceeded: true,
+      error:
+        'Your sessions are safe — the free daily Firestore read limit was reached. Data will reappear when quota resets at midnight Pacific.',
+    };
+  }
+
+  // Hydrate photo thumbnails in parallel chunks — cached entries return immediately (0 reads)
+  const toHydrate = sorted.slice(0, 120);
+  const rest = sorted.slice(120);
   const hydrated: BoothSession[] = [];
-  const CHUNK = 16;
+  const CHUNK = 12;
   for (let i = 0; i < toHydrate.length; i += CHUNK) {
     const batch = toHydrate.slice(i, i + CHUNK);
     const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
@@ -1258,7 +1473,11 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
   }
 
   devices.sort((a, b) => (a.lastSeenAt < b.lastSeenAt ? 1 : -1));
-  return {devices, sessions: [...hydrated, ...rest]};
+  return {
+    devices,
+    sessions: [...hydrated, ...rest],
+    ...(loadError ? {error: loadError} : {}),
+  };
 }
 
 export async function softDeleteFirestoreSession(
@@ -1375,7 +1594,7 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
     const workingName = localFinalVid.filename || (workingMime.includes('mp4') ? 'final-video.mp4' : 'final-video.webm');
     const workingDur = localFinalVid.durationMs;
 
-    const synced = await saveSessionAssetToFirestore({
+    const cloudRes = await saveSessionMediaCloud({
       sessionId: session.id,
       deviceId: devId,
       isLegacy,
@@ -1385,7 +1604,7 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
       durationMs: workingDur,
     });
     invalidatePreviewThumbCache(session.id, session.deviceId);
-    const localUrl = URL.createObjectURL(workingBlob);
+    const localUrl = cloudRes.url || URL.createObjectURL(workingBlob);
     return {
       recovered: {
         filename: workingName,
@@ -1393,10 +1612,10 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
         size: workingBlob.size,
         durationMs: workingDur,
         url: localUrl,
-        downloadUrl: localUrl,
+        downloadUrl: cloudRes.downloadUrl || localUrl,
       },
       source: 'local-final',
-      message: synced
+      message: cloudRes.ok
         ? 'Recovered full-quality video from this device and synced it to the cloud!'
         : 'Recovered video from this device (could not sync to cloud right now).',
     };
@@ -1475,7 +1694,7 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
         blob: rebuilt.blob,
         durationMs: rebuilt.durationMs,
       });
-      const synced = await saveSessionAssetToFirestore({
+      const cloudRes = await saveSessionMediaCloud({
         sessionId: session.id,
         deviceId: devId,
         isLegacy,
@@ -1485,7 +1704,7 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
         durationMs: rebuilt.durationMs,
       });
       invalidatePreviewThumbCache(session.id, session.deviceId);
-      const url = URL.createObjectURL(rebuilt.blob);
+      const url = cloudRes.url || URL.createObjectURL(rebuilt.blob);
       return {
         recovered: {
           filename,
@@ -1493,10 +1712,10 @@ export async function recoverSessionVideo(session: BoothSession): Promise<VideoR
           size: rebuilt.blob.size,
           durationMs: rebuilt.durationMs,
           url,
-          downloadUrl: url,
+          downloadUrl: cloudRes.downloadUrl || url,
         },
         source: 'rebuilt-clips',
-        message: synced
+        message: cloudRes.ok
           ? 'Rebuilt moving video strip from saved clips and synced it to the cloud!'
           : 'Rebuilt moving video strip from saved clips on this device.',
       };

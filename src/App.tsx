@@ -41,7 +41,7 @@ import {
 import {auth, testFirestoreConnection} from './lib/firebase.ts';
 import {consumeGoogleRedirectResult} from './lib/googleAuth.ts';
 import {
-  saveSessionAssetToFirestore,
+  saveSessionMediaCloud,
   saveSessionToFirestore,
   syncPendingLocalSessionsToFirestore,
 } from './lib/firebaseSessions.ts';
@@ -536,7 +536,7 @@ export default function App() {
           durationMs: rendered.durationMs,
         });
 
-        const [uploadRes, firestoreOk] = await Promise.all([
+        const [uploadRes, cloudRes] = await Promise.all([
           uploadSessionMedia({
             sessionId: targetSessionId,
             deviceId,
@@ -545,7 +545,7 @@ export default function App() {
             filename,
             durationMs: rendered.durationMs,
           }).catch(() => null),
-          saveSessionAssetToFirestore({
+          saveSessionMediaCloud({
             sessionId: targetSessionId,
             deviceId,
             kind: 'final-video',
@@ -553,33 +553,33 @@ export default function App() {
             blob: rendered.blob,
             durationMs: rendered.durationMs,
           }).catch((err) => {
-            console.warn('Could not save moving strip video to Firestore:', err);
-            return false;
+            console.warn('Could not save moving strip video to cloud storage:', err);
+            return {ok: false, storage: 'none' as const, url: undefined, downloadUrl: undefined};
           }),
         ]);
 
-        if (!firestoreOk) {
+        if (!cloudRes.ok) {
           console.warn(
             `Moving strip video (${Math.round(rendered.blob.size / 1024)} KB) kept locally in IndexedDB and will retry syncing when possible.`
           );
         }
 
-        if (uploadRes) {
-          setSession((prev) => {
-            if (!prev || prev.id !== targetSessionId) return prev;
-            return {
-              ...prev,
-              finalVideo: {
-                filename,
-                mimeType: rendered.mimeType,
-                size: rendered.blob.size,
-                durationMs: rendered.durationMs,
-                url: uploadRes.url || localUrl,
-                downloadUrl: uploadRes.downloadUrl || localUrl,
-              },
-            };
-          });
-        }
+        const resolvedUrl = cloudRes.url || uploadRes?.url || localUrl;
+        const resolvedDownloadUrl = cloudRes.downloadUrl || uploadRes?.downloadUrl || resolvedUrl;
+        setSession((prev) => {
+          if (!prev || prev.id !== targetSessionId) return prev;
+          return {
+            ...prev,
+            finalVideo: {
+              filename,
+              mimeType: rendered.mimeType,
+              size: rendered.blob.size,
+              durationMs: rendered.durationMs,
+              url: resolvedUrl,
+              downloadUrl: resolvedDownloadUrl,
+            },
+          };
+        });
       })();
     },
     [deviceId]
@@ -864,7 +864,7 @@ export default function App() {
             ).length,
             isGuest: effectiveIsGuest,
           });
-          await saveSessionAssetToFirestore({
+          await saveSessionMediaCloud({
             sessionId: finalized.id,
             deviceId,
             kind: 'final',

@@ -124,6 +124,24 @@
           "type": "string",
           "maxLength": 512
         },
+        "finalVideoUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "finalVideoDownloadUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "finalVideoMimeType": {
+          "type": "string",
+          "enum": ["video/mp4", "video/webm", "video/quicktime", ""]
+        },
+        "finalVideoSize": {
+          "type": "number"
+        },
+        "finalVideoDurationMs": {
+          "type": "number"
+        },
         "shareUrl": {
           "type": "string",
           "maxLength": 512
