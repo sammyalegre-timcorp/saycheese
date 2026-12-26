@@ -27,10 +27,14 @@ import {
 import {
   createR2PresignedUpload,
   isR2Configured,
+  listR2SessionsAndUsage,
   putR2Object,
+  putR2SessionMeta,
   R2_MAX_FILE_SIZE_BYTES,
+  sanitizeR2SessionMeta,
   validateR2UploadTarget,
 } from './src/server/r2.ts';
+import {verifyAdminAuthHeader} from './src/server/verifyAdmin.ts';
 
 dotenv.config();
 
@@ -502,6 +506,60 @@ async function startServer() {
     } catch (err) {
       console.error('R2 presign error:', err);
       res.status(502).json({error: 'Could not prepare upload to Cloudflare R2.'});
+    }
+  });
+
+  // Save lightweight session metadata JSON directly to R2 so Admin can list sessions with 0 Firestore reads
+  app.post('/api/r2/meta', async (req, res) => {
+    if (!isR2Configured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Cloudflare R2 storage is not configured yet.',
+      });
+      return;
+    }
+
+    const sanitized = sanitizeR2SessionMeta(req.body);
+    if (!sanitized.ok) {
+      res.status(400).json({error: sanitized.error});
+      return;
+    }
+
+    try {
+      const metaUrl = await putR2SessionMeta(sanitized.meta, {partial: sanitized.partial});
+      res.json({ok: true, metaUrl});
+    } catch (err) {
+      console.error('R2 meta save error:', err);
+      res.status(502).json({error: 'Could not save session index to Cloudflare R2.'});
+    }
+  });
+
+  // Admin-only: list sessions & exact storage totals directly from R2 (zero Firestore reads, zero video downloads)
+  app.get('/api/r2/admin/sessions', async (req, res) => {
+    const authCheck = await verifyAdminAuthHeader(req.headers.authorization);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({error: authCheck.error});
+      return;
+    }
+
+    if (!isR2Configured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Cloudflare R2 storage is not configured yet.',
+      });
+      return;
+    }
+
+    try {
+      const forceRefresh = req.query.refresh === '1';
+      const data = await listR2SessionsAndUsage({forceRefresh});
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ok: true, configured: true, ...data});
+    } catch (err) {
+      console.error('R2 admin list error:', err);
+      res.status(502).json({error: 'Could not list sessions from Cloudflare R2.'});
     }
   });
 

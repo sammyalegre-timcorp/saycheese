@@ -41,7 +41,16 @@ import {
   recordFirestoreUsage,
 } from './firestoreUsageMeter.ts';
 import {renderVideoStrip} from './videoStripRenderer.ts';
-import {uploadMediaToR2} from './r2Client.ts';
+import {
+  fetchAdminSessionsFromR2,
+  saveSessionMetaToR2,
+  uploadMediaToR2,
+  type R2AdminSessionRecord,
+} from './r2Client.ts';
+import {
+  applyActualR2UsageFromBucket,
+  recordR2Operation,
+} from './r2UsageMeter.ts';
 
 const DEVICES_COLLECTION = 'devices';
 const LEGACY_SESSIONS_COLLECTION = 'sessions';
@@ -637,6 +646,44 @@ export async function saveSessionToFirestore(
   if (typeof session.stripItalic === 'boolean') basePayload.stripItalic = session.stripItalic;
   if (typeof session.stripUnderline === 'boolean') basePayload.stripUnderline = session.stripUnderline;
 
+  // Mirror lightweight session metadata into R2 index (0 Firestore reads on Admin list!)
+  void saveSessionMetaToR2({
+    id: session.id.slice(0, 48),
+    deviceId: deviceId.slice(0, 48),
+    deviceLabel: getDeviceFriendlyLabel(),
+    ownerUid: ownerUid.slice(0, 128),
+    ownerEmail: ownerEmail.slice(0, 160),
+    isGuest,
+    expiresAt: expiresAt || null,
+    deletedAt: session.deletedAt || null,
+    createdAt: session.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    eventTitle: clampString(session.eventTitle, 80, 'Event Photo Booth') || 'Event Photo Booth',
+    layoutFooterText: clampString(session.layoutFooterText, 240, ''),
+    layoutId: session.layoutId,
+    filterId: session.filterId,
+    faceFilterId: session.faceFilterId || 'none',
+    borderColorId: session.borderColorId,
+    stripFont: session.stripFont,
+    stripFontSize: session.stripFontSize,
+    stripBold: session.stripBold,
+    stripItalic: session.stripItalic,
+    stripUnderline: session.stripUnderline,
+    selectedIndices,
+    photoCount,
+    videoCount,
+    shareUrl,
+    finalPhotoUrl,
+    finalPhotoDownloadUrl,
+    finalVideoUrl,
+    finalVideoDownloadUrl,
+    finalVideoMimeType: finalVideoMimeType || undefined,
+    finalVideoSize,
+    finalVideoDurationMs,
+  }).then((ok) => {
+    if (ok) recordR2Operation({classA: 1, classB: 1});
+  });
+
   try {
     // Ensure device folder exists so Admin can browse devices cleanly
     await setDoc(
@@ -787,11 +834,31 @@ export async function saveSessionMediaCloud(params: {
       durationMs: params.durationMs,
     });
     if (r2?.url) {
+      recordR2Operation({classA: 1, addedStorageBytes: r2.size || params.blob.size});
       if (params.kind === 'final') {
         await updateSessionMediaLinksInFirestore({
           sessionId: params.sessionId,
           deviceId: effectiveDeviceId,
           finalPhoto: {url: r2.url, downloadUrl: r2.downloadUrl},
+        }).catch(() => false);
+        void saveSessionMetaToR2({
+          id: params.sessionId,
+          deviceId: effectiveDeviceId,
+          partial: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          eventTitle: 'Event Photo Booth',
+          layoutFooterText: '',
+          layoutId: 'strip-4',
+          filterId: 'original',
+          borderColorId: 'white',
+          selectedIndices: [],
+          photoCount: 0,
+          videoCount: 0,
+          finalPhotoUrl: r2.url,
+          finalPhotoDownloadUrl: r2.downloadUrl,
+        }).then((ok) => {
+          if (ok) recordR2Operation({classA: 1, classB: 1});
         });
       } else if (params.kind === 'final-video') {
         await updateSessionMediaLinksInFirestore({
@@ -804,6 +871,28 @@ export async function saveSessionMediaCloud(params: {
             size: r2.size,
             durationMs: r2.durationMs,
           },
+        }).catch(() => false);
+        void saveSessionMetaToR2({
+          id: params.sessionId,
+          deviceId: effectiveDeviceId,
+          partial: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          eventTitle: 'Event Photo Booth',
+          layoutFooterText: '',
+          layoutId: 'strip-4',
+          filterId: 'original',
+          borderColorId: 'white',
+          selectedIndices: [],
+          photoCount: 0,
+          videoCount: 0,
+          finalVideoUrl: r2.url,
+          finalVideoDownloadUrl: r2.downloadUrl,
+          finalVideoMimeType: r2.mimeType,
+          finalVideoSize: r2.size,
+          finalVideoDurationMs: r2.durationMs,
+        }).then((ok) => {
+          if (ok) recordR2Operation({classA: 1, classB: 1});
         });
       }
       return {ok: true, url: r2.url, downloadUrl: r2.downloadUrl, storage: 'r2'};
@@ -1331,33 +1420,193 @@ export function subscribeAdminDeviceChanges(onDeviceActivity: () => void): () =>
   );
 }
 
+const ADMIN_CACHE_KEY = 'sammys-admin-session-cache-v1';
+
+interface AdminCachedPayload {
+  devices: DeviceFolderSummary[];
+  sessions: BoothSession[];
+  cachedAt: string;
+  source: 'r2' | 'firestore' | 'mixed';
+}
+
+function readAdminLocalCache(): AdminCachedPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ADMIN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AdminCachedPayload;
+    if (!parsed || !Array.isArray(parsed.sessions) || !Array.isArray(parsed.devices)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdminLocalCache(
+  devices: DeviceFolderSummary[],
+  sessions: BoothSession[],
+  source: 'r2' | 'firestore' | 'mixed'
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    // Strip inline data:/blob: URLs so local cache stays tiny and never hits localStorage limits
+    const stripHeavyUrl = (u?: string) =>
+      u && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('/api/sessions/'))
+        ? u
+        : undefined;
+    const compactSessions = sessions.slice(0, 250).map((s) => ({
+      ...s,
+      qrDataUrl: undefined,
+      finalPhoto: s.finalPhoto
+        ? {
+            ...s.finalPhoto,
+            url: stripHeavyUrl(s.finalPhoto.url),
+            downloadUrl: stripHeavyUrl(s.finalPhoto.downloadUrl),
+          }
+        : null,
+      finalVideo: s.finalVideo
+        ? {
+            ...s.finalVideo,
+            url: stripHeavyUrl(s.finalVideo.url),
+            downloadUrl: stripHeavyUrl(s.finalVideo.downloadUrl),
+          }
+        : undefined,
+      photos: [],
+      videos: [],
+    }));
+    const payload: AdminCachedPayload = {
+      devices,
+      sessions: compactSessions,
+      cachedAt: new Date().toISOString(),
+      source,
+    };
+    localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function r2MetaToBoothSession(m: R2AdminSessionRecord): BoothSession {
+  return {
+    id: m.id,
+    deviceId: m.deviceId,
+    ownerUid: m.ownerUid || '',
+    ownerEmail: m.ownerEmail || '',
+    isGuest: m.isGuest === true,
+    expiresAt: m.expiresAt || null,
+    deletedAt: m.deletedAt || null,
+    createdAt: m.createdAt || new Date().toISOString(),
+    layoutId: (m.layoutId as LayoutId) || 'strip-4',
+    filterId: (m.filterId as FilterId) || 'original',
+    faceFilterId: (m.faceFilterId as FaceFilterId) || 'none',
+    borderColorId: (m.borderColorId as BorderColorId) || 'white',
+    stripFont: m.stripFont as ThemeFontDisplay | undefined,
+    stripFontSize: m.stripFontSize as FontSizeScale | undefined,
+    stripBold: Boolean(m.stripBold),
+    stripItalic: Boolean(m.stripItalic),
+    stripUnderline: Boolean(m.stripUnderline),
+    selectedIndices: Array.isArray(m.selectedIndices) ? m.selectedIndices : [],
+    eventTitle: m.eventTitle || 'Event Photo Booth',
+    layoutFooterText: m.layoutFooterText || '',
+    finalPhoto: m.finalPhotoUrl
+      ? {
+          filename: extractFilename(m.finalPhotoUrl, 'final.jpg'),
+          mimeType: m.finalPhotoUrl.toLowerCase().includes('.png')
+            ? 'image/png'
+            : m.finalPhotoUrl.toLowerCase().includes('.webp')
+              ? 'image/webp'
+              : 'image/jpeg',
+          size: 0,
+          url: m.finalPhotoUrl,
+          downloadUrl: m.finalPhotoDownloadUrl || m.finalPhotoUrl,
+        }
+      : null,
+    finalVideo: m.finalVideoUrl
+      ? {
+          filename: extractFilename(
+            m.finalVideoUrl,
+            (m.finalVideoMimeType || '').includes('webm') ? 'final-video.webm' : 'final-video.mp4'
+          ),
+          mimeType:
+            m.finalVideoMimeType ||
+            (m.finalVideoUrl.toLowerCase().includes('.webm') ? 'video/webm' : 'video/mp4'),
+          size: typeof m.finalVideoSize === 'number' ? m.finalVideoSize : 0,
+          durationMs: m.finalVideoDurationMs,
+          url: m.finalVideoUrl,
+          downloadUrl: m.finalVideoDownloadUrl || m.finalVideoUrl,
+        }
+      : undefined,
+    photos: [],
+    videos: [],
+    shareUrl: m.shareUrl || buildSessionShareUrl(m.id, m.deviceId),
+  };
+}
+
 /**
- * Admin-only: Lists ALL device folders, all sessions across devices, and legacy sessions.
- * Uses unordered queries and client-side sorting so no session with missing or string
- * createdAt is ever omitted from the Admin view, and reuses cached preview thumbnails.
+ * Admin-only: Lists ALL device folders & sessions across Cloudflare R2 (when configured) and Firestore.
+ * - Reads directly from R2 first so Admin keeps working with ZERO Firestore reads even during a 429 limit.
+ * - Falls back to local Admin cache so previously loaded sessions never vanish if Firestore hits its daily cap.
+ * - Never downloads or autoplays videos on page load (photo strip thumbnails only).
  */
 export async function listAllDevicesAndSessionsForAdmin(options?: {
   includeLocalSync?: boolean;
+  forceRefresh?: boolean;
 }): Promise<{
   devices: DeviceFolderSummary[];
   sessions: BoothSession[];
   error?: string;
   quotaExceeded?: boolean;
+  source?: 'r2' | 'firestore' | 'mixed' | 'cache';
+  cachedAt?: string;
+  r2Connected?: boolean;
 }> {
+  const devicesById = new Map<string, DeviceFolderSummary>();
+  const allSessions: BoothSession[] = [];
+  const seenKeys = new Set<string>();
+  let quotaExceeded = false;
+  let loadError = '';
+  let gotR2 = false;
+  let gotFirestore = false;
+
+  // 1. Try Cloudflare R2 FIRST (0 Firestore reads + exact bucket storage metrics!)
+  try {
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+    if (idToken) {
+      const r2Res = await fetchAdminSessionsFromR2(idToken, {
+        forceRefresh: options?.forceRefresh,
+      });
+      if (r2Res?.configured) {
+        gotR2 = true;
+        applyActualR2UsageFromBucket(r2Res.usage);
+        for (const d of r2Res.devices) {
+          devicesById.set(d.deviceId, d);
+        }
+        for (const m of r2Res.sessions) {
+          const parsed = r2MetaToBoothSession(m);
+          const key = `${parsed.deviceId}:${parsed.id}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            allSessions.push(parsed);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Could not list R2 admin index:', err);
+  }
+
   // Only run local offline-queue sync when requested (initial load / reconnect)
   if (options?.includeLocalSync) {
     await syncPendingLocalSessionsToFirestore().catch(() => 0);
   }
 
-  const devices: DeviceFolderSummary[] = [];
-  const allSessions: BoothSession[] = [];
-  const seenKeys = new Set<string>();
-  let quotaExceeded = false;
-  let loadError = '';
-
+  // 2. Also query Firestore to include any older Firestore-only sessions (never blocks R2 results!)
   try {
     const devSnap = await getDocs(query(collection(db, DEVICES_COLLECTION), limit(200)));
     recordFirestoreUsage({reads: Math.max(1, devSnap.size)});
+    gotFirestore = true;
     await Promise.all(
       devSnap.docs.map(async (d) => {
         const data = d.data();
@@ -1394,12 +1643,18 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
           console.warn(`Could not read sessions for device ${devId}:`, err);
         }
 
-        devices.push({
-          deviceId: devId,
-          label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
-          sessionCount: devSessionCount,
-          lastSeenAt: lastSeen,
-        });
+        const existingDev = devicesById.get(devId);
+        if (!existingDev) {
+          devicesById.set(devId, {
+            deviceId: devId,
+            label: typeof data.label === 'string' && data.label.trim() ? data.label : devId,
+            sessionCount: devSessionCount,
+            lastSeenAt: lastSeen,
+          });
+        } else {
+          existingDev.sessionCount = Math.max(existingDev.sessionCount, devSessionCount);
+          if (lastSeen > existingDev.lastSeenAt) existingDev.lastSeenAt = lastSeen;
+        }
       })
     );
   } catch (err) {
@@ -1420,7 +1675,7 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
       );
       recordFirestoreUsage({reads: Math.max(1, legacySnap.size)});
       if (legacySnap.size > 0) {
-        devices.push({
+        devicesById.set('legacy', {
           deviceId: 'legacy',
           label: 'Earlier Booth Sessions',
           sessionCount: legacySnap.size,
@@ -1443,40 +1698,81 @@ export async function listAllDevicesAndSessionsForAdmin(options?: {
     }
   }
 
+  const devices = Array.from(devicesById.values()).sort((a, b) =>
+    a.lastSeenAt < b.lastSeenAt ? 1 : -1
+  );
+
   const sorted = allSessions.sort((a, b) => {
     const ta = Date.parse(a.createdAt) || 0;
     const tb = Date.parse(b.createdAt) || 0;
     return tb - ta;
   });
 
-  // Skip thumbnail reads if quota is already exhausted
-  if (quotaExceeded) {
-    devices.sort((a, b) => (a.lastSeenAt < b.lastSeenAt ? 1 : -1));
+  // If Firestore hit quota AND R2 wasn't connected (so nothing live loaded), fall back to cached Admin list!
+  if (quotaExceeded && sorted.length === 0) {
+    const cached = readAdminLocalCache();
+    if (cached && cached.sessions.length > 0) {
+      return {
+        devices: cached.devices,
+        sessions: cached.sessions,
+        quotaExceeded: true,
+        r2Connected: gotR2,
+        source: 'cache',
+        cachedAt: cached.cachedAt,
+        error:
+          'Showing your last cached session list because the free daily Firestore read limit was reached. Add your 5 R2 keys to browse live without Firestore limits.',
+      };
+    }
     return {
       devices,
       sessions: sorted,
       quotaExceeded: true,
+      r2Connected: gotR2,
+      source: 'firestore',
       error:
         'Your sessions are safe — the free daily Firestore read limit was reached. Data will reappear when quota resets at midnight Pacific.',
     };
   }
 
-  // Hydrate photo thumbnails in parallel chunks — cached entries return immediately (0 reads)
-  const toHydrate = sorted.slice(0, 120);
-  const rest = sorted.slice(120);
+  // Hydrate photo thumbnails in parallel chunks — R2 URLs return immediately (0 reads), cached entries 0 reads
   const hydrated: BoothSession[] = [];
-  const CHUNK = 12;
-  for (let i = 0; i < toHydrate.length; i += CHUNK) {
-    const batch = toHydrate.slice(i, i + CHUNK);
-    const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
-    hydrated.push(...done);
+  if (quotaExceeded) {
+    // Skip Firestore thumbnail reads during 429, keep all R2 sessions + thumbnails untouched!
+    hydrated.push(...sorted);
+  } else {
+    const toHydrate = sorted.slice(0, 120);
+    const rest = sorted.slice(120);
+    const CHUNK = 12;
+    for (let i = 0; i < toHydrate.length; i += CHUNK) {
+      const batch = toHydrate.slice(i, i + CHUNK);
+      const done = await Promise.all(batch.map((s) => hydratePreviewThumb(s)));
+      hydrated.push(...done);
+    }
+    hydrated.push(...rest);
   }
 
-  devices.sort((a, b) => (a.lastSeenAt < b.lastSeenAt ? 1 : -1));
+  const finalSource: 'r2' | 'firestore' | 'mixed' =
+    gotR2 && gotFirestore && !quotaExceeded ? 'mixed' : gotR2 ? 'r2' : 'firestore';
+
+  if (hydrated.length > 0) {
+    writeAdminLocalCache(devices, hydrated, finalSource);
+  }
+
   return {
     devices,
-    sessions: [...hydrated, ...rest],
-    ...(loadError ? {error: loadError} : {}),
+    sessions: hydrated,
+    r2Connected: gotR2,
+    source: finalSource,
+    ...(quotaExceeded
+      ? {
+          quotaExceeded: true,
+          error: gotR2
+            ? 'Showing live Cloudflare R2 sessions. Older Firestore-only sessions will reappear after midnight Pacific.'
+            : 'Your sessions are safe — the free daily Firestore read limit was reached. Data will reappear when quota resets at midnight Pacific.',
+        }
+      : loadError
+        ? {error: loadError}
+        : {}),
   };
 }
 
@@ -1484,10 +1780,31 @@ export async function softDeleteFirestoreSession(
   sessionId: string,
   deviceId?: string
 ): Promise<void> {
+  const deletedAt = new Date().toISOString();
+  if (deviceId && deviceId !== 'legacy') {
+    void saveSessionMetaToR2({
+      id: sessionId,
+      deviceId,
+      partial: true,
+      createdAt: deletedAt,
+      updatedAt: deletedAt,
+      deletedAt,
+      eventTitle: 'Event Photo Booth',
+      layoutFooterText: '',
+      layoutId: 'strip-4',
+      filterId: 'original',
+      borderColorId: 'white',
+      selectedIndices: [],
+      photoCount: 0,
+      videoCount: 0,
+    }).then((ok) => {
+      if (ok) recordR2Operation({classA: 1, classB: 1});
+    });
+  }
   const ref = getSessionDocRef(sessionId, deviceId);
   try {
     await updateDoc(ref, {
-      deletedAt: new Date().toISOString(),
+      deletedAt,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1499,6 +1816,27 @@ export async function recoverFirestoreSession(
   sessionId: string,
   deviceId?: string
 ): Promise<void> {
+  if (deviceId && deviceId !== 'legacy') {
+    void saveSessionMetaToR2({
+      id: sessionId,
+      deviceId,
+      partial: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      deletedAt: null,
+      expiresAt: null,
+      eventTitle: 'Event Photo Booth',
+      layoutFooterText: '',
+      layoutId: 'strip-4',
+      filterId: 'original',
+      borderColorId: 'white',
+      selectedIndices: [],
+      photoCount: 0,
+      videoCount: 0,
+    }).then((ok) => {
+      if (ok) recordR2Operation({classA: 1, classB: 1});
+    });
+  }
   const ref = getSessionDocRef(sessionId, deviceId);
   try {
     await updateDoc(ref, {

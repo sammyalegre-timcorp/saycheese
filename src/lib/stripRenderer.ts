@@ -85,6 +85,22 @@ export interface RenderStripOptions {
   fontUnderline?: boolean;
 }
 
+/**
+ * Print-grade PNG export multipliers applied on top of each layout's logical canvas.
+ * Keeps UI previews and layout proportions identical while exporting sharp high-res files
+ * (all safely under iOS Safari's 16.7M px canvas area limit):
+ * - strip-3 (900x2350) * 1.85 = 1665x4348 px (7.24M px)
+ * - strip-4 (900x2890) * 1.85 = 1665x5347 px (8.90M px)
+ * - grid-4 (1460x2070) * 1.4  = 2044x2898 px (5.92M px)
+ * - grid-6 (1460x2940) * 1.4  = 2044x4116 px (8.41M px)
+ */
+const PHOTO_EXPORT_SCALE: Record<LayoutId, number> = {
+  'strip-3': 1.85,
+  'strip-4': 1.85,
+  'grid-4': 1.4,
+  'grid-6': 1.4,
+};
+
 export async function renderFinalStrip(
   options: RenderStripOptions
 ): Promise<{blob: Blob; dataUrl: string}> {
@@ -100,30 +116,39 @@ export async function renderFinalStrip(
   const filter = getFilterById(options.filterId);
   const border = getBorderColorById(options.borderColorId);
 
+  const exportScale = PHOTO_EXPORT_SCALE[layout.id] ?? 1.5;
+  const logicalW = layout.canvasWidth;
+  const logicalH = layout.canvasHeight;
+
   const canvas = document.createElement('canvas');
-  canvas.width = layout.canvasWidth;
-  canvas.height = layout.canvasHeight;
+  canvas.width = Math.round(logicalW * exportScale);
+  canvas.height = Math.round(logicalH * exportScale);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Could not initialize 2D canvas context');
   }
 
+  ctx.save();
+  ctx.scale(exportScale, exportScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
   // Outer strip background (chosen border color)
   ctx.fillStyle = border.hex;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
   // Subtle inner edge frame for pure white borders
   if (border.id === 'white') {
     ctx.strokeStyle = '#E5E2DA';
     ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+    ctx.strokeRect(2, 2, logicalW - 4, logicalH - 4);
   }
 
   const metrics = getStripMetrics(layout.id);
   const {padX, padTop, gap, footerHeight, cornerRadius} = metrics;
 
-  const gridWidth = canvas.width - padX * 2;
-  const gridHeight = canvas.height - padTop - footerHeight;
+  const gridWidth = logicalW - padX * 2;
+  const gridHeight = logicalH - padTop - footerHeight;
 
   const cellW = (gridWidth - gap * (layout.cols - 1)) / layout.cols;
   const cellH = (gridHeight - gap * (layout.rows - 1)) / layout.rows;
@@ -170,8 +195,8 @@ export async function renderFinalStrip(
   const fontScale = getFontSizeMultiplier(options.fontSizeScale);
   const titlePx = Math.round(metrics.titleFontSize * fontScale);
   const subPx = Math.round(metrics.subtitleFontSize * fontScale);
-  const centerX = canvas.width / 2;
-  const footerTopY = canvas.height - footerHeight;
+  const centerX = logicalW / 2;
+  const footerTopY = logicalH - footerHeight;
   const footerLines = splitFooterLines(options.footerText);
   const extraLines = Math.max(0, footerLines.length - 1);
   const lineStepY = Math.round(subPx * 1.48);
@@ -219,7 +244,7 @@ export async function renderFinalStrip(
   ctx.font = `${titleStyle}${titleWeight} ${titlePx}px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const maxTextWidth = canvas.width - padX * 2;
+  const maxTextWidth = logicalW - padX * 2;
   const trimmedTitle = options.eventTitle.trim() || 'Event Photo Booth';
   drawStyledText(trimmedTitle, centerX, titleY, maxTextWidth, titlePx, underline, border.textColor);
 
@@ -240,6 +265,8 @@ export async function renderFinalStrip(
       );
     });
   }
+
+  ctx.restore();
 
   const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise<Blob>((resolve, reject) => {

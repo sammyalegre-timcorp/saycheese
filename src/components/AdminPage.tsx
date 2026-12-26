@@ -48,13 +48,18 @@ import {
 import {downloadSessionsZip, type ZipFolderMode} from '../lib/batchDownload.ts';
 import {
   getFirestoreUsageSnapshot,
-  resetFirestoreUsageEstimate,
   USAGE_UPDATED_EVENT,
   type FirestoreUsageSnapshot,
 } from '../lib/firestoreUsageMeter.ts';
+import {
+  getR2MonthlyUsageSnapshot,
+  R2_USAGE_UPDATED_EVENT,
+  type R2MonthlyUsageSnapshot,
+} from '../lib/r2UsageMeter.ts';
 import {saveLocalMedia} from '../lib/localMediaStore.ts';
 import {buildSessionShareUrl, generateQrDataUrl} from '../lib/qr.ts';
 import {transcodeVideoUrlToMp4} from '../lib/videoStripRenderer.ts';
+import {MonthlyUsagePanel} from './MonthlyUsagePanel.tsx';
 import {
   ADMIN_EMAIL,
   getCaptureShotCount,
@@ -141,8 +146,14 @@ export function AdminPage({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dbError, setDbError] = useState('');
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [dbSource, setDbSource] = useState<'r2' | 'firestore' | 'mixed' | 'cache' | null>(null);
+  const [r2Connected, setR2Connected] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | undefined>(undefined);
   const [usageSnap, setUsageSnap] = useState<FirestoreUsageSnapshot>(() =>
     getFirestoreUsageSnapshot()
+  );
+  const [r2UsageSnap, setR2UsageSnap] = useState<R2MonthlyUsageSnapshot>(() =>
+    getR2MonthlyUsageSnapshot()
   );
   const [selectedDevice, setSelectedDevice] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -188,11 +199,16 @@ export function AdminPage({
   }, []);
 
   useEffect(() => {
-    const refresh = () => setUsageSnap(getFirestoreUsageSnapshot());
+    const refresh = () => {
+      setUsageSnap(getFirestoreUsageSnapshot());
+      setR2UsageSnap(getR2MonthlyUsageSnapshot());
+    };
     window.addEventListener(USAGE_UPDATED_EVENT, refresh);
+    window.addEventListener(R2_USAGE_UPDATED_EVENT, refresh);
     window.addEventListener('storage', refresh);
     return () => {
       window.removeEventListener(USAGE_UPDATED_EVENT, refresh);
+      window.removeEventListener(R2_USAGE_UPDATED_EVENT, refresh);
       window.removeEventListener('storage', refresh);
     };
   }, []);
@@ -203,7 +219,10 @@ export function AdminPage({
   }, []);
 
   const loadDatabase = useCallback(
-    async (silent = false, options?: {includeLocalSync?: boolean}) => {
+    async (
+      silent = false,
+      options?: {includeLocalSync?: boolean; forceRefresh?: boolean}
+    ) => {
       if (isFetchingRef.current) {
         pendingRefreshRef.current = true;
         return;
@@ -221,9 +240,15 @@ export function AdminPage({
           sessions: sessList,
           error: fetchError,
           quotaExceeded: hitQuota,
+          source,
+          r2Connected: isR2,
+          cachedAt: nextCachedAt,
         } = await listAllDevicesAndSessionsForAdmin(options);
         if (seq !== loadSeqRef.current) return;
         setQuotaExceeded(Boolean(hitQuota));
+        setDbSource(source || null);
+        setR2Connected(Boolean(isR2));
+        setCachedAt(nextCachedAt);
         setDbError(fetchError || '');
         if (!hitQuota || sessList.length > 0) {
           setDevices(devList);
@@ -736,7 +761,7 @@ export function AdminPage({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void loadDatabase(false, {includeLocalSync: false})}
+                  onClick={() => void loadDatabase(false, {includeLocalSync: false, forceRefresh: true})}
                   disabled={loadingSessions || isRefreshing}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-3 text-xs font-semibold text-[var(--theme-ink)] hover:border-[var(--theme-ink)] disabled:opacity-60"
                 >
@@ -795,80 +820,13 @@ export function AdminPage({
               </div>
             </div>
 
-            {/* Approximate daily Firestore read/write usage health bar */}
-            {(() => {
-              const readPct = Math.min(100, Math.round((usageSnap.readUnits / usageSnap.readLimit) * 100));
-              const writePct = Math.min(100, Math.round((usageSnap.writeUnits / usageSnap.writeLimit) * 100));
-              const barColor = (pct: number) =>
-                pct >= 85 ? 'bg-red-600' : pct >= 60 ? 'bg-amber-500' : 'bg-emerald-600';
-              const textColor = (pct: number) =>
-                pct >= 85 ? 'text-red-700' : pct >= 60 ? 'text-amber-700' : 'text-emerald-700';
-
-              return (
-                <div className="rounded-xl border border-[var(--theme-hairline)] bg-[var(--theme-surface)] px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold text-[var(--theme-ink)]">
-                        Estimated Daily Database Usage{' '}
-                        <span className="font-normal text-[var(--theme-ink-muted)]">
-                          (this browser only · resets midnight Pacific)
-                        </span>
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3 text-[11px] font-medium">
-                      <button
-                        type="button"
-                        onClick={() => resetFirestoreUsageEstimate()}
-                        className="text-[var(--theme-ink-muted)] underline-offset-2 hover:text-[var(--theme-ink)] hover:underline"
-                      >
-                        Reset estimate
-                      </button>
-                      <a
-                        href="https://console.firebase.google.com/project/bold-willow-z0z9n/firestore/databases/ai-studio-snapboothexpress-5b297740-7713-49bb-b537-6b1afb81c2cc/usage"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[var(--theme-accent)] hover:underline"
-                      >
-                        <span>Exact totals</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </div>
-                  </div>
-
-                  <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] tabular-nums">
-                        <span className="font-semibold text-[var(--theme-ink)]">Reads</span>
-                        <span className={`font-semibold ${textColor(readPct)}`}>
-                          {usageSnap.readUnits.toLocaleString()} / {usageSnap.readLimit.toLocaleString()} ({readPct}%)
-                        </span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--theme-surface-alt)]">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${barColor(readPct)}`}
-                          style={{width: `${readPct}%`}}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] tabular-nums">
-                        <span className="font-semibold text-[var(--theme-ink)]">Writes</span>
-                        <span className={`font-semibold ${textColor(writePct)}`}>
-                          {usageSnap.writeUnits.toLocaleString()} / {usageSnap.writeLimit.toLocaleString()} ({writePct}%)
-                        </span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--theme-surface-alt)]">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${barColor(writePct)}`}
-                          style={{width: `${writePct}%`}}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+            <MonthlyUsagePanel
+              r2Usage={r2UsageSnap}
+              firestoreUsage={usageSnap}
+              dbSource={dbSource}
+              r2Connected={r2Connected}
+              cachedAt={cachedAt}
+            />
 
             {dbError && (
               <div

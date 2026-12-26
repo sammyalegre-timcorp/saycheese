@@ -129,8 +129,8 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: {ideal: 1280},
-          height: {ideal: 960},
+          width: {ideal: 1920},
+          height: {ideal: 1080},
         },
         audio: false,
       });
@@ -218,7 +218,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
           resolve({blob, url: URL.createObjectURL(blob), canvas});
         },
         'image/jpeg',
-        0.92
+        0.95
       );
     });
   }, [slotRatio]);
@@ -237,8 +237,8 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
       const video = videoRef.current;
       const mimeType = pickSupportedVideoMimeType();
 
-      // Prepare an even-dimension recording canvas locked to exact slotRatio so motion matches final frame 1:1
-      const maxDim = 640;
+      // Prepare an even-dimension 1080p-class recording canvas locked to exact slotRatio so motion matches final frame 1:1
+      const maxDim = 1080;
       let recW = maxDim;
       let recH = Math.round(maxDim / slotRatio);
       if (recH > maxDim) {
@@ -284,12 +284,12 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
 
       if (recCtx && typeof recCanvas.captureStream === 'function' && typeof MediaRecorder !== 'undefined') {
         try {
-          recStream = recCanvas.captureStream(20);
+          recStream = recCanvas.captureStream(30);
           activeRecStreamRef.current = recStream;
           recTrack = recStream.getVideoTracks()[0] as CaptureTrack | undefined;
           recorder = mimeType
-            ? new MediaRecorder(recStream, {mimeType, videoBitsPerSecond: 1_200_000})
-            : new MediaRecorder(recStream);
+            ? new MediaRecorder(recStream, {mimeType, videoBitsPerSecond: 3_500_000})
+            : new MediaRecorder(recStream, {videoBitsPerSecond: 3_500_000});
           activeRecorderRef.current = recorder;
           recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) {
@@ -312,7 +312,7 @@ export function CapturePage({settings, layoutId, onComplete, onCancel}: CaptureP
           // requestFrame optional
         }
       };
-      const pumpTimer = window.setInterval(pumpLoop, 50);
+      const pumpTimer = window.setInterval(pumpLoop, 33);
 
       const startedAt = Date.now();
       for (let sec = durationSeconds; sec >= 1; sec--) {

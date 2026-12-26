@@ -211,7 +211,7 @@ function attemptEncode(params: {
 
     let stream: MediaStream;
     try {
-      stream = canvas.captureStream(15);
+      stream = canvas.captureStream(30);
     } catch {
       reject(new Error('Could not capture canvas stream for video export.'));
       return;
@@ -219,8 +219,8 @@ function attemptEncode(params: {
 
     const videoTrack = stream.getVideoTracks()[0] as CaptureTrack | undefined;
     const chunks: Blob[] = [];
-    // Preserve crisp high quality with no artificial file-size cap
-    const targetBitrate = 2_500_000;
+    // Preserve crisp 1080p-class HD quality with no artificial file-size cap
+    const targetBitrate = 4_500_000;
 
     let recorder: MediaRecorder;
     try {
@@ -383,7 +383,7 @@ function attemptEncode(params: {
     rafId = requestAnimationFrame(tick);
 
     // Reliable timer backup when rAF is throttled in background tabs or headless frames
-    intervalId = window.setInterval(pumpFrame, 66);
+    intervalId = window.setInterval(pumpFrame, 33);
     hardStopTimer = window.setTimeout(stopRecording, targetDurationMs + 900);
   });
 }
@@ -398,30 +398,38 @@ async function pickSupportedAvcConfig(
     return null;
   }
 
-  // H.264 Baseline Profile first for widest compatibility across Messenger, iMessage, WhatsApp, iOS, and Android
+  // Prefer widely compatible H.264 levels up to 5.0 (4.0/4.2 cover 1080p-class HD across iOS, Android, Messenger, WhatsApp)
   const codecs = [
-    'avc1.42001f',
     'avc1.420028',
     'avc1.4d0028',
     'avc1.640028',
+    'avc1.4d002a',
+    'avc1.64002a',
+    'avc1.4d0032',
+    'avc1.640032',
+    'avc1.42001f',
   ];
+  const candidateBitrates =
+    bitrate > 2_500_000 ? [bitrate, 2_500_000] : [bitrate];
 
-  for (const codec of codecs) {
-    const config: VideoEncoderConfig = {
-      codec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      avc: {format: 'avc'},
-    };
-    try {
-      const support = await VideoEncoder.isConfigSupported(config);
-      if (support.supported) {
-        return support.config || config;
+  for (const targetRate of candidateBitrates) {
+    for (const codec of codecs) {
+      const config: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate: targetRate,
+        framerate: fps,
+        avc: {format: 'avc'},
+      };
+      try {
+        const support = await VideoEncoder.isConfigSupported(config);
+        if (support.supported) {
+          return support.config || config;
+        }
+      } catch {
+        // Try next H.264 profile/level
       }
-    } catch {
-      // Try next H.264 profile/level
     }
   }
   return null;
@@ -460,11 +468,11 @@ async function encodeWithWebCodecsMp4(params: {
     return null;
   }
 
-  const fps = 24;
+  const fps = 30;
   const frameIntervalMs = 1000 / fps;
   const frameDurationUs = Math.round(frameIntervalMs * 1000);
-  // Crisp full-quality H.264 bitrate (stored losslessly in Firestore chunks with no compression downgrade)
-  const targetBitrate = 2_500_000;
+  // Crisp 1080p-class H.264 bitrate (stored directly in R2 with no compression downgrade)
+  const targetBitrate = 4_500_000;
   const config = await pickSupportedAvcConfig(width, height, fps, targetBitrate);
   if (!config) {
     return null;
@@ -593,10 +601,15 @@ export async function renderVideoStrip(
   const needsFilter = combinedFilter !== 'none';
   const hasFaceRetouch = Boolean(options.faceFilterId && options.faceFilterId !== 'none');
 
-  // High resolution matching H.264 Level 4.0 cleanly with no quality downgrade
-  const scale = layout.cols === 1 ? 0.62 : layout.id === 'grid-6' ? 0.54 : 0.62;
-  const width = Math.round((layout.canvasWidth * scale) / 2) * 2;
-  const height = Math.round((layout.canvasHeight * scale) / 2) * 2;
+  // Universal 1080p-class HD scaling: cap long edge at 1920 px and total pixels at 1920x1080 (2.07M px)
+  // so every layout fits H.264 Level 4.0 hardware decoders across iOS, Android, Messenger, and WhatsApp.
+  const maxLongEdge = 1920;
+  const maxPixels = 1920 * 1080;
+  const scaleByEdge = maxLongEdge / Math.max(layout.canvasWidth, layout.canvasHeight, 1);
+  const scaleByArea = Math.sqrt(maxPixels / Math.max(layout.canvasWidth * layout.canvasHeight, 1));
+  const scale = Math.min(1, scaleByEdge, scaleByArea);
+  const width = Math.max(2, Math.round((layout.canvasWidth * scale) / 2) * 2);
+  const height = Math.max(2, Math.round((layout.canvasHeight * scale) / 2) * 2);
 
   // Mount the encoding canvas invisibly inside document.body so captureStream() always flushes frames
   const canvas = document.createElement('canvas');
@@ -617,6 +630,8 @@ export async function renderVideoStrip(
     canvas.remove();
     throw new Error('Could not initialize 2D canvas for video strip.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const metrics = getStripMetrics(layout.id);
   const padX = metrics.padX * scale;
@@ -960,7 +975,7 @@ export async function transcodeVideoBlobToMp4(
 
   const {video, objectUrl} = loaded;
   video.loop = false;
-  const maxDim = options?.maxDimension || 1280;
+  const maxDim = options?.maxDimension || 1920;
   const srcW = video.videoWidth || 480;
   const srcH = video.videoHeight || 640;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
@@ -976,14 +991,16 @@ export async function transcodeVideoBlobToMp4(
     URL.revokeObjectURL(objectUrl);
     throw new Error('Could not initialize canvas for MP4 conversion.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
-  const fps = options?.fps || 24;
+  const fps = options?.fps || 30;
   const frameIntervalSec = 1 / fps;
   const frameDurationUs = Math.round(frameIntervalSec * 1_000_000);
   const rawDurationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 2.8;
   const durationSec = Math.min(12, Math.max(0.5, rawDurationSec));
   const totalFrames = Math.max(1, Math.round(durationSec * fps));
-  const resolvedBitrate = options?.bitrate || 2_500_000;
+  const resolvedBitrate = options?.bitrate || 4_500_000;
 
   const config = await pickSupportedAvcConfig(width, height, fps, resolvedBitrate);
   if (!config) {

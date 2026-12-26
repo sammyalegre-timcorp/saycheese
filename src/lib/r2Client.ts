@@ -220,3 +220,125 @@ export async function uploadMediaToR2(params: {
     });
   }
 }
+
+export interface R2AdminBucketUsage {
+  totalBytes: number;
+  totalObjects: number;
+  totalSessions: number;
+  photoCount: number;
+  videoCount: number;
+  listOpsUsed: number;
+  readOpsUsed: number;
+  listedAt: string;
+}
+
+export interface R2AdminSessionRecord {
+  id: string;
+  deviceId: string;
+  partial?: boolean;
+  deviceLabel?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  isGuest?: boolean;
+  expiresAt?: string | null;
+  deletedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  eventTitle: string;
+  layoutFooterText: string;
+  layoutId: string;
+  filterId: string;
+  faceFilterId?: string;
+  borderColorId: string;
+  stripFont?: string;
+  stripFontSize?: string;
+  stripBold?: boolean;
+  stripItalic?: boolean;
+  stripUnderline?: boolean;
+  selectedIndices: number[];
+  photoCount: number;
+  videoCount: number;
+  shareUrl?: string;
+  finalPhotoUrl?: string;
+  finalPhotoDownloadUrl?: string;
+  finalVideoUrl?: string;
+  finalVideoDownloadUrl?: string;
+  finalVideoMimeType?: string;
+  finalVideoSize?: number;
+  finalVideoDurationMs?: number;
+}
+
+export interface R2AdminListResponse {
+  configured: boolean;
+  sessions: R2AdminSessionRecord[];
+  devices: Array<{deviceId: string; label: string; sessionCount: number; lastSeenAt: string}>;
+  usage: R2AdminBucketUsage;
+}
+
+/**
+ * Saves a lightweight session meta.json index file directly in R2 so Admin can list sessions
+ * with 0 Firestore reads. No-ops cleanly if R2 is not configured yet.
+ */
+export async function saveSessionMetaToR2(meta: R2AdminSessionRecord): Promise<boolean> {
+  const configured = await checkR2Configured();
+  if (!configured) return false;
+  try {
+    const res = await fetch('/api/r2/meta', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(meta),
+    });
+    if (res.status === 503) {
+      cachedR2Status = false;
+      return false;
+    }
+    return res.ok && isJsonResponse(res);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Admin-only: Fetches the complete session list & exact R2 bucket storage total directly from R2
+ * using a verified Firebase Admin ID token (0 Firestore reads, zero video downloads).
+ */
+export async function fetchAdminSessionsFromR2(
+  idToken: string,
+  options?: {forceRefresh?: boolean}
+): Promise<R2AdminListResponse | null> {
+  if (!idToken) return null;
+  const configured = await checkR2Configured();
+  if (!configured) return null;
+
+  try {
+    const url = options?.forceRefresh
+      ? '/api/r2/admin/sessions?refresh=1'
+      : '/api/r2/admin/sessions';
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (res.status === 503) {
+      cachedR2Status = false;
+      return null;
+    }
+    if (!res.ok || !isJsonResponse(res)) {
+      return null;
+    }
+    const data = (await res.json()) as Partial<R2AdminListResponse>;
+    if (!data.configured || !Array.isArray(data.sessions) || !data.usage) {
+      return null;
+    }
+    return {
+      configured: true,
+      sessions: data.sessions,
+      devices: Array.isArray(data.devices) ? data.devices : [],
+      usage: data.usage,
+    };
+  } catch {
+    return null;
+  }
+}
